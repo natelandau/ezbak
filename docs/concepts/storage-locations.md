@@ -57,11 +57,14 @@ file outside it.
 
 - ezbak skips a file with a backup name that is a symlink and logs a warning.
   The file is not in the backup list, and ezbak never restores or prunes it.
+- If a backup name contains a `/`, ezbak looks for its backups in a
+  subdirectory of storage. If that subdirectory is a symlink to a directory
+  outside storage, ezbak skips its backups the same way.
 - Each backup and [checksum file](checksums.md) is a new regular file. If a link
   has the same name, ezbak replaces the link and does not write to its target.
 - If an archive becomes a symlink before a restore reads it, the restore fails.
-- If a checksum file is a symlink or a special file such as a FIFO, ezbak
-  ignores it and logs a warning. The restore continues without checksum
+- If a checksum file is a symlink, a special file such as a FIFO, or more than
+  1 KiB, ezbak ignores it and logs a warning. The restore continues without checksum
   verification, the same as for a missing checksum file.
 
 ## When a location cannot be used

@@ -11,7 +11,7 @@ from loguru import logger
 from nclutils.utils import new_uid
 
 from ezbak.backup import Backup, StorageLocation
-from ezbak.checksums import sidecar_name
+from ezbak.checksums import MAX_SIDECAR_BYTES, SidecarTooLargeError, decode_sidecar, sidecar_name
 from ezbak.constants import (
     BACKUP_EXTENSION,
     COPY_CHUNK_SIZE,
@@ -215,6 +215,7 @@ class LocalBackend(StorageBackend):
                 files_by_name[n]
                 for n in self._backup_names(list(files_by_name))
                 if _is_regular_file(files_by_name[n])
+                and _is_inside_storage(path=files_by_name[n], storage_path=storage_path)
             ]
             location = self._build_storage_location(
                 storage_path=storage_path,
@@ -401,16 +402,42 @@ class LocalBackend(StorageBackend):
         logger.trace(f"Reading checksum sidecar '{sidecar_path}'")
         try:
             with open_regular_file(sidecar_path) as f:
-                return f.read().decode()
+                return decode_sidecar(f.read(MAX_SIDECAR_BYTES + 1))
         except FileNotFoundError:
             logger.trace(f"No checksum sidecar at '{sidecar_path}'")
             return None
-        except (OSError, UnicodeDecodeError) as e:
-            # UnicodeDecodeError is a ValueError subclass, not an OSError, so it
-            # needs its own clause: a bit-rotted sidecar must warn and proceed,
-            # not crash the restore.
+        except (OSError, UnicodeDecodeError, SidecarTooLargeError) as e:
+            # The decode errors are ValueErrors, not OSErrors, so they need their own
+            # clause: a bit-rotted or oversized sidecar must warn and proceed, not crash
+            # the restore.
             logger.warning(f"Could not read checksum sidecar '{sidecar_path}': {e}")
             return None
+
+
+def _is_inside_storage(*, path: Path, storage_path: Path) -> bool:
+    """Return True if `path` resolves to a file inside `storage_path`, warning otherwise.
+
+    A set name with a "/" is indexed in a subdirectory of storage. `_is_regular_file` and
+    the no-follow open only check the last path component, so a subdirectory replaced by a
+    symlink would otherwise point a restore at a directory outside storage.
+
+    Args:
+        path (Path): A backup file found by the index glob.
+        storage_path (Path): The storage directory that was searched.
+
+    Returns:
+        bool: True if `path` lies inside `storage_path` once symlinks are resolved.
+    """
+    try:
+        resolved = path.resolve(strict=True)
+        storage_resolved = storage_path.resolve(strict=True)
+    except OSError as e:
+        logger.warning(f"Skipping '{path}': cannot resolve its location: {e}")
+        return False
+    if resolved.is_relative_to(storage_resolved):
+        return True
+    logger.warning(f"Skipping '{path}': it resolves to '{resolved}', outside '{storage_resolved}'")
+    return False
 
 
 def _is_regular_file(path: Path) -> bool:

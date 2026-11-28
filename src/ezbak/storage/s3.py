@@ -7,7 +7,12 @@ from botocore.exceptions import BotoCoreError, ClientError
 from loguru import logger
 
 from ezbak.backup import Backup, StorageLocation
-from ezbak.checksums import sidecar_name
+from ezbak.checksums import (
+    MAX_SIDECAR_BYTES,
+    SidecarTooLargeError,
+    decode_sidecar,
+    sidecar_name,
+)
 from ezbak.config import BackupConfig
 from ezbak.constants import StorageType
 from ezbak.exceptions import StorageDeleteError, StorageReadError, StorageWriteError
@@ -315,11 +320,13 @@ class S3Backend(StorageBackend):
         logger.trace(f"Looking up checksum sidecar object '{sidecar}'")
         # Read the tiny object straight into memory (no disk staging) and treat a
         # missing key as "no sidecar", rather than paying a HEAD round trip before
-        # every GET. UnicodeDecodeError is caught alongside the storage errors: a
-        # bit-rotted sidecar must warn and proceed, not crash the restore.
+        # every GET. The decode errors are caught alongside the storage errors: a
+        # bit-rotted or oversized sidecar must warn and proceed, not crash the restore.
         try:
-            return self.aws_service.get_object_content(key=sidecar)
-        except (UnicodeDecodeError, *_S3_ERRORS) as e:
+            return decode_sidecar(
+                self.aws_service.get_object_content(key=sidecar, max_bytes=MAX_SIDECAR_BYTES + 1)
+            )
+        except (UnicodeDecodeError, SidecarTooLargeError, *_S3_ERRORS) as e:
             if self._is_absent_object(error=e, name=sidecar):
                 logger.trace(f"No checksum sidecar object '{sidecar}'")
             else:

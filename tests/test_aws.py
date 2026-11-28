@@ -14,7 +14,7 @@ from botocore.exceptions import EndpointConnectionError
 from pytest_mock import MockerFixture
 
 from ezbak.backup import Backup
-from ezbak.checksums import sidecar_name
+from ezbak.checksums import MAX_SIDECAR_BYTES, sidecar_name
 from ezbak.constants import RestoreOutcome, StorageType
 from ezbak.core import EZBak
 from ezbak.exceptions import (
@@ -461,6 +461,24 @@ def test_s3_index_skips_keys_nested_below_the_set_name(
     # When pruning to one backup, then nothing is deleted
     app.prune_backups()
     assert bucket_keys(s3_bucket) == keys_before
+
+
+def test_s3_oversized_sidecar_yields_no_checksum(
+    make_s3_app: Callable[..., EZBak], s3_bucket: str
+) -> None:
+    """Verify an S3 sidecar larger than any real one is treated as unreadable, not buffered."""
+    # Given a stored S3 backup whose sidecar starts with a valid digest but is oversized
+    app = make_s3_app()
+    app.create_backup()
+    (backup,) = app.list_backups()
+    boto3.client("s3", region_name="us-east-1").put_object(
+        Bucket=s3_bucket,
+        Key=sidecar_name(backup.name),
+        Body=f"{'0' * 64}  {'x' * MAX_SIDECAR_BYTES}\n".encode(),
+    )
+
+    # When reading its checksum, then there is none
+    assert s3_backend(app).get_checksum(backup) is None
 
 
 def test_s3_restore_proceeds_when_sidecar_read_fails(
