@@ -68,6 +68,8 @@ pattern](../concepts/sqlite.md#match-databases-with-a-pattern).
 | `aws_s3_bucket_prefix` | `EZBAK_AWS_S3_BUCKET_PREFIX` | `--s3-bucket-prefix` | `None` |
 | `aws_region` | `EZBAK_AWS_REGION` | `--s3-region` | `None` |
 | `aws_s3_endpoint_url` | `EZBAK_AWS_S3_ENDPOINT_URL` | `--s3-endpoint-url` | `None` |
+| `aws_s3_sse` | `EZBAK_AWS_S3_SSE` | `--s3-sse` | `None` |
+| `aws_s3_sse_kms_key_id` | `EZBAK_AWS_S3_SSE_KMS_KEY_ID` | `--s3-sse-kms-key-id` | `None` |
 | `aws_access_key` | `EZBAK_AWS_ACCESS_KEY` | environment only | `None` |
 | `aws_secret_key` | `EZBAK_AWS_SECRET_KEY` | environment only | `None` |
 
@@ -80,6 +82,12 @@ uses the credential chain of boto3. That chain covers an EC2 instance profile,
 EKS IRSA, an ECS task role, the standard `AWS_*` variables, and
 `~/.aws/credentials`. Setting only
 one of the two is an error.
+
+`aws_s3_sse` sets the server-side encryption that every S3 upload requests:
+`AES256` or `aws:kms`. Leave it unset, and objects get the default encryption
+of the bucket. `aws_s3_sse_kms_key_id` selects a KMS key for `aws:kms` and is an
+error unless `aws_s3_sse` is `aws:kms`. See [Require server-side
+encryption](../guides/s3.md#require-server-side-encryption).
 
 ## Backup behavior
 

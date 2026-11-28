@@ -941,6 +941,8 @@ class EZBak:
                         bucket_path=self.settings.aws_s3_bucket_prefix,
                         region=self.settings.aws_region,
                         endpoint_url=self.settings.aws_s3_endpoint_url,
+                        server_side_encryption=self.settings.aws_s3_sse,
+                        sse_kms_key_id=self.settings.aws_s3_sse_kms_key_id,
                         list_prefix=backup_name_prefix(self.settings.name),
                     )
                 except StorageInitError:
