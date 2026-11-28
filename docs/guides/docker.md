@@ -32,10 +32,28 @@ variables at the mount paths inside the container. The examples below mount the
 source `:ro`. If you set `EZBAK_SQLITE_PATHS`, delete that flag, because it
 requires a writable source (see
 [SQLite databases](../concepts/sqlite.md#mount-the-source-read-write)). If you
-run the container with `--cap-drop ALL` and set `EZBAK_SQLITE_PATHS`, also add
-`--cap-add CHOWN --cap-add SETUID --cap-add SETGID`. ezbak needs these
+run the container as root with `--cap-drop ALL` and set `EZBAK_SQLITE_PATHS`,
+also add `--cap-add CHOWN --cap-add SETUID --cap-add SETGID`. ezbak needs these
 capabilities to copy each database as its owner (see
 [ezbak copies a database as its owner](../concepts/sqlite.md#ezbak-copies-a-database-as-its-owner)).
+
+## The container user
+
+The image runs as user `10001` and group `10001`, not as root. This user must
+be able to read each source path and write each storage path and the restore
+path. The files that a restore writes belong to this user.
+
+We recommend that you run ezbak as the user and group that own the data of the
+service. Then ezbak can read the data, and the service can write the files that
+ezbak restores:
+
+```bash
+docker run --user 1000:1000 ...
+```
+
+`EZBAK_CHOWN_UID` and `EZBAK_CHOWN_GID` change the owner of restored files, and
+only root can do that. Without root, ezbak does not change the owner and logs a
+warning. To use these two options, run the container as root with `--user 0:0`.
 
 ## One-shot backup
 

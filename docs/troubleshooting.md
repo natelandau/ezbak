@@ -30,6 +30,19 @@ because of a bad credential, an unreachable bucket, or a permission error.
 location is not an empty
 one](concepts/failure-behavior.md#an-unreadable-storage-location-is-not-an-empty-one).
 
+## The container gets a permission error on a mounted path
+
+The image runs as user `10001`, not as root. That user must be able to read each
+source path and write each storage path and the restore path.
+
+- Run the container as the user that owns the mounted paths: `--user UID:GID`
+  with Docker, `user` in a Nomad task, or `securityContext.runAsUser` on
+  Kubernetes. To get the owner, run `stat -c '%u:%g' PATH` on the host.
+- If you set `EZBAK_CHOWN_UID` and `EZBAK_CHOWN_GID`, run the restore as root.
+  Without root, ezbak logs `Not running as root, skip chown operations`.
+
+See [The container user](guides/docker.md#the-container-user).
+
 ## A backup fails with bad S3 credentials or an unreachable bucket
 
 ezbak validates each storage location before it reports success, so a bad bucket

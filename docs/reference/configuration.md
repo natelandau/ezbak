@@ -163,7 +163,8 @@ one](../concepts/failure-behavior.md#an-unreadable-storage-location-is-not-an-em
 already holds data other than benign noise: OS noise files, `lost+found`, and the
 `.ezbak-restore-*` staging directories of ezbak. `clean_before_restore` bypasses
 this guard. `chown_uid` and `chown_gid` set ownership on the restored files, and
-you have to set both together. See [Restore backups](../guides/restore.md).
+you have to set both together. They need root. Without root, ezbak logs a warning
+and does not change the owner. See [Restore backups](../guides/restore.md).
 
 !!! note "skip_if_no_backup is for the CLI and container"
 

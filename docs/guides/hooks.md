@@ -31,14 +31,17 @@ and the ezbak runtime. It does not ship the database and sync tools that most
 hooks use, such as `rsync` or `pg_dump`. A hook that calls a tool the image lacks
 fails with a `not found` error, and a failed pre-hook aborts the backup.
 
-Bake the tools you need into your own image. The runtime is Debian-based and runs
-as root, so install them with `apt-get` in a Dockerfile that starts from ezbak:
+Bake the tools you need into your own image. The runtime is Debian-based, so
+install them with `apt-get` in a Dockerfile that starts from ezbak. The image
+runs as user `10001`, so change to root for the install and back after it:
 
 ```dockerfile
 FROM ghcr.io/natelandau/ezbak:latest
+USER root
 RUN apt-get update \
     && apt-get install -y --no-install-recommends rsync postgresql-client \
     && rm -rf /var/lib/apt/lists/*
+USER 10001:10001
 ```
 
 Build that image and run it in place of the stock one. The tools are then present
@@ -51,8 +54,8 @@ extending a base image, and it keeps your deployment reproducible.
     Before you commit to a Dockerfile, you can install a tool in the hook itself:
     `EZBAK_PRE_BACKUP_HOOK='apt-get update && apt-get install -y rsync && rsync ...'`.
     This installs the tool again on every run, needs network access each time,
-    and runs as root. Treat it as a stopgap, and move the install into your image
-    once the hook works.
+    and works only when the container runs as root (`--user 0:0`). Treat it as a
+    stopgap, and move the install into your image once the hook works.
 
 ## SQLite needs no hook
 

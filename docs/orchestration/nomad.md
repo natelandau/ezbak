@@ -138,6 +138,23 @@ backups reachable from any host the job lands on.
   it.
 - The **backup** sidecar and the **final-backup** task mount `data` read-only, so
   they never modify the live data of the service.
+
+!!! note "Run the ezbak tasks as the user of the service"
+
+    The image runs as user `10001:10001`. Set `user` on each ezbak task to the
+    user and group that own the `data` volume. Then ezbak can read the volume,
+    and the service can write the files that ezbak restores:
+
+    ```hcl
+    task "restore" {
+      user = "1000:1000"
+      # ...
+    }
+    ```
+
+    To use `EZBAK_CHOWN_UID` and `EZBAK_CHOWN_GID`, set `user = "0"` on the
+    restore task, because only root can change the owner of a file. See [The
+    container user](../guides/docker.md#the-container-user).
 - All three point at the same `EZBAK_AWS_S3_BUCKET_NAME` and `EZBAK_NAME`.
 
 !!! warning "EZBAK_SQLITE_PATHS needs a writable mount"

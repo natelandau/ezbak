@@ -13,6 +13,7 @@ make a backup, and restore it.
 
     ```bash
     docker run -it \
+        --user "$(id -u):$(id -g)" \
         -v /path/to/source:/source:ro \
         -v /path/to/backups:/backups \
         -e EZBAK_ACTION=backup \
@@ -42,6 +43,9 @@ make a backup, and restore it.
     backups.create_backup()
     ```
 
+`--user` runs ezbak as you, so it can read your files and write your
+directories. See [The container user](../guides/docker.md#the-container-user).
+
 A backup file appears in your storage location, named
 `my-backup-20241215T143022.tgz`. For the format, see
 [Backup names](../concepts/backup-names.md).
@@ -66,6 +70,7 @@ A backup file appears in your storage location, named
 
     ```bash
     docker run -it \
+        --user "$(id -u):$(id -g)" \
         -v /path/to/backups:/backups:ro \
         -v /path/to/restore:/restore \
         -e EZBAK_ACTION=restore \

@@ -51,6 +51,7 @@ Container:
 
 ```bash
 docker run -it \
+    --user "$(id -u):$(id -g)" \
     -v /path/to/source:/source:ro \
     -v /path/to/backups:/backups \
     -e EZBAK_ACTION=backup \

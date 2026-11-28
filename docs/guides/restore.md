@@ -136,6 +136,9 @@ contents intact. See [Failure behavior](../concepts/failure-behavior.md).
 
 `--uid` and `--gid` set the owner and the group on the restored files. Use them
 when you restore into a volume that a service reads as a specific user. Set both.
+Only root can change the owner of a file, so ezbak must run as root to use
+them. The container does not run as root by default (see
+[The container user](docker.md#the-container-user)).
 
 ```bash
 ezbak --name my-backup --storage ~/Backups \

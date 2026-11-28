@@ -113,6 +113,10 @@ Failed to snapshot sqlite database '/data/gitea.db': attempt to write a readonly
 
 ## ezbak copies a database as its owner
 
+When ezbak runs as a user other than root, it copies each database as that user.
+The image runs as user `10001` by default (see
+[The container user](../guides/docker.md#the-container-user)).
+
 When ezbak runs as root, it copies each database in a separate process that runs
 as the user and group that own the database file. If root owns the file, the
 process runs as the owner of the directory that holds it. That process can read

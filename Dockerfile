@@ -56,6 +56,16 @@ COPY src/ ./src/
 
 ENV PATH="/app/.venv/bin:$PATH"
 
+# Compile at build time because the runtime user cannot write __pycache__ under the
+# root-owned /app. Keeping /app root-owned stops the process from changing its own code.
+RUN python -m compileall -q src
+
+# Run unprivileged by default. Operators who set chown_uid/chown_gid run as root explicitly.
+RUN groupadd --system --gid 10001 ezbak \
+    && useradd --system --uid 10001 --gid 10001 --no-create-home --home-dir /nonexistent \
+        --shell /usr/sbin/nologin ezbak
+USER 10001:10001
+
 # OCI labels last so editing them doesn't bust the build cache
 LABEL org.opencontainers.image.source=https://github.com/natelandau/ezbak
 LABEL org.opencontainers.image.description="Back up and restore files and directories as tar.gz archives on local disks and S3."

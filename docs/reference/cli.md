@@ -129,8 +129,8 @@ unless you name a point in time or use `--skip-if-no-backup`.
 | `--clean-before-restore` | | Empty the restore path as part of the restore. | `False` |
 | `--skip-if-no-backup` | | Exit cleanly instead of failing when no backup exists. | `False` |
 | `--skip-if-populated` | | Skip the restore, as success, when the target already holds data. `--clean-before-restore` bypasses this. | `False` |
-| `--uid` | `-u` | Set owner UID on the restored files. | |
-| `--gid` | `-g` | Set owner GID on the restored files. | |
+| `--uid` | `-u` | Set owner UID on the restored files. Needs root. | |
+| `--gid` | `-g` | Set owner GID on the restored files. Needs root. | |
 | `--use-checksums` / `--no-use-checksums` | | Verify the archive against its `.sha256` checksum file on restore. | `True` |
 
 ```bash

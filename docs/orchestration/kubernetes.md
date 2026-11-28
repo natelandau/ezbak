@@ -170,6 +170,23 @@ The backup sidecar mounts `data` read-only, so it never modifies the live data o
 the app, and its `preStop` hook captures the final state. All three share the
 `EZBAK_NAME` and the bucket, so the backups follow the pod to any node.
 
+!!! note "Run the ezbak containers as the user of the app"
+
+    The image runs as user `10001:10001`. Set `securityContext` on the restore
+    and backup containers to the user and group that own the `data` volume. Then
+    ezbak can read the volume, and the app can write the files that ezbak
+    restores:
+
+    ```yaml
+    securityContext:
+      runAsUser: 1000
+      runAsGroup: 1000
+    ```
+
+    To use `EZBAK_CHOWN_UID` and `EZBAK_CHOWN_GID`, set `runAsUser: 0` on the
+    restore container, because only root can change the owner of a file. See
+    [The container user](../guides/docker.md#the-container-user).
+
 !!! warning "EZBAK_SQLITE_PATHS needs a writable mount"
 
     When you snapshot databases, set `readOnly: false` on the `volumeMounts`
