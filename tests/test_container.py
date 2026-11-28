@@ -38,6 +38,7 @@ from ezbak.container import (
     do_backup,
     do_restore,
     log_configured_hooks,
+    log_debug_info,
 )
 from ezbak.container import main as entrypoint
 from ezbak.core import EZBak
@@ -537,6 +538,17 @@ def test_ping_healthcheck_swallows_errors(mocker):
     _ping_healthcheck(HEALTHCHECK_URL, failed=False)
 
 
+def test_ping_healthcheck_hides_the_token_of_an_invalid_url(log_messages):
+    """Verify a ping URL urllib rejects is reported without its token."""
+    # Given a healthcheck URL with no scheme, which urllib rejects before any request
+    # When pinging
+    _ping_healthcheck("hc-ping.com/ping-token-1234", failed=False)
+
+    # Then the failure is reported without the token
+    assert log_messages
+    assert all("ping-token-1234" not in m for m in log_messages)
+
+
 @pytest.mark.parametrize(
     ("run_error", "failed"),
     [(None, False), (BackupFailedError(["dest1"]), True), (RuntimeError("bug"), True)],
@@ -785,3 +797,38 @@ def test_trigger_now_warns_when_no_job_is_scheduled(running_scheduler, log_messa
 
     # Then it is reported and does not raise
     assert log_messages
+
+
+@pytest.mark.parametrize(
+    ("healthcheck_url", "endpoint_url", "visible"),
+    [
+        (
+            "https://hc-ping.com/ping-token-1234?rid=query-secret",
+            "https://endpoint-user:endpoint-pass@s3.example.com:9000/region",
+            ["https://hc-ping.com/", "https://s3.example.com:9000/region"],
+        ),
+        ("https://hc-ping.com[/ping-token-1234", "endpoint-user:endpoint-pass@s3.example.com", []),
+        (
+            "https://hc-ping.com/ping-token-1234",
+            "https://endpoint-user:endpoint-pass/query-secret@s3.example.com",
+            [],
+        ),
+    ],
+    ids=["well-formed", "malformed", "unencoded-slash-in-password"],
+)
+def test_log_debug_info_masks_url_secrets(make_app, healthcheck_url, endpoint_url, visible):
+    """Verify the debug config dump never prints a healthcheck token or endpoint credentials."""
+    # Given a config with a tokened healthcheck URL and an S3 endpoint carrying userinfo
+    app, _ = make_app(healthcheck_url=healthcheck_url, aws_s3_endpoint_url=endpoint_url)
+    messages: list[str] = []
+    logger.add(messages.append, level="DEBUG", format="{message}")
+
+    # When dumping the configuration at debug level
+    log_debug_info(app)
+
+    # Then no secret appears, while the hosts of well-formed URLs stay visible for diagnosis
+    output = "".join(messages)
+    for secret in ("ping-token-1234", "query-secret", "endpoint-user", "endpoint-pass"):
+        assert secret not in output
+    for text in visible:
+        assert text in output

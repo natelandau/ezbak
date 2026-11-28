@@ -6,6 +6,7 @@ from loguru import logger
 from ezbak.cli import EZBakCLI, build_config
 from ezbak.constants import StorageType
 from ezbak.core import EZBak
+from ezbak.logging import escape_control_chars
 
 
 def main(cmd: EZBakCLI) -> None:
@@ -27,12 +28,15 @@ def main(cmd: EZBakCLI) -> None:
     local_backups = [x for x in backups if x.storage_type == StorageType.LOCAL]
 
     if aws_backups:
-        print_backups = "\n  - ".join([x.name for x in aws_backups])
+        print_backups = "\n  - ".join([x.logging_name for x in aws_backups])
         logger.info(f"Found {len(aws_backups)} AWS backups\n  - {print_backups}")
 
     if local_backups:
         print_backups = "\n  - ".join(
-            [str(path) for path in sorted(x.path for x in local_backups if x.path is not None)]
+            [
+                escape_control_chars(path)
+                for path in sorted(x.path for x in local_backups if x.path is not None)
+            ]
         )
         logger.info(f"Found {len(local_backups)} local backups\n  - {print_backups}")
 

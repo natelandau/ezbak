@@ -16,6 +16,28 @@ if TYPE_CHECKING:
     from ezbak.constants import LogLevel
 
 
+def escape_control_chars(text: str | Path) -> str:
+    r"""Escape control characters in a value before logging it, so it cannot forge log lines.
+
+    Names read from storage (S3 keys, local filenames) are not under ezbak's control. A name
+    holding a newline or terminal escape would otherwise start a fake log line or rewrite the
+    terminal. Printable text, including non-ASCII letters, passes through unchanged.
+
+    Args:
+        text (str | Path): The name or path to log.
+
+    Returns:
+        str: The text with each non-printable character replaced by its Python escape.
+
+    Examples:
+        >>> escape_control_chars("app-20250101T000000.tgz")
+        'app-20250101T000000.tgz'
+        >>> escape_control_chars("evil\nERROR | forged")
+        'evil\\nERROR | forged'
+    """
+    return "".join(char if char.isprintable() else repr(char)[1:-1] for char in str(text))
+
+
 def log_validation_errors(error: ValidationError) -> None:
     """Log each config validation message so a bad config reads cleanly at the entry points.
 

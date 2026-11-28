@@ -20,6 +20,7 @@ from ezbak.constants import (
 )
 from ezbak.exceptions import ConfigurationError, StorageDeleteError, StorageWriteError
 from ezbak.filters import validate_storage_paths
+from ezbak.logging import escape_control_chars
 from ezbak.naming import backup_name_prefix
 from ezbak.no_follow import open_regular_file
 from ezbak.storage.base import StorageBackend
@@ -314,10 +315,12 @@ class LocalBackend(StorageBackend):
         # errno 116) degrades to a warning instead of aborting the job.
         try:
             path.unlink()
-            logger.info(f"Deleted: {path}")
+            logger.info(f"Deleted: {escape_control_chars(path)}")
             self._remove_sidecar(backup)
         except OSError as e:
-            logger.warning(f"Missing, not deleted: {path} (errno={e.errno}: {e.strerror})")
+            logger.warning(
+                f"Missing, not deleted: {escape_control_chars(path)} (errno={e.errno}: {e.strerror})"
+            )
             # Forensics for shared-storage cache skew: if the directory listing still
             # shows this file after the unlink proved it gone, the client mount cache
             # is serving a stale 'present' view rather than racing a live delete.
@@ -384,7 +387,7 @@ class LocalBackend(StorageBackend):
         Returns:
             Path | None: The local archive path.
         """
-        logger.info(f"Restoring backup from local: {backup.name}")
+        logger.info(f"Restoring backup from local: {backup.logging_name}")
         return backup.path
 
     def _read_sidecar(self, backup: Backup) -> str | None:  # ruff:ignore[no-self-use]
@@ -432,11 +435,13 @@ def _is_inside_storage(*, path: Path, storage_path: Path) -> bool:
         resolved = path.resolve(strict=True)
         storage_resolved = storage_path.resolve(strict=True)
     except OSError as e:
-        logger.warning(f"Skipping '{path}': cannot resolve its location: {e}")
+        logger.warning(f"Skipping '{escape_control_chars(path)}': cannot resolve its location: {e}")
         return False
     if resolved.is_relative_to(storage_resolved):
         return True
-    logger.warning(f"Skipping '{path}': it resolves to '{resolved}', outside '{storage_resolved}'")
+    logger.warning(
+        f"Skipping '{escape_control_chars(path)}': it resolves to '{escape_control_chars(resolved)}', outside '{storage_resolved}'"
+    )
     return False
 
 
@@ -455,9 +460,11 @@ def _is_regular_file(path: Path) -> bool:
     try:
         mode = path.lstat().st_mode
     except OSError as e:
-        logger.warning(f"Skipping '{path}': cannot read its file type: {e}")
+        logger.warning(f"Skipping '{escape_control_chars(path)}': cannot read its file type: {e}")
         return False
     if stat.S_ISREG(mode):
         return True
-    logger.warning(f"Skipping '{path}': expected a regular file, not a symlink or special file")
+    logger.warning(
+        f"Skipping '{escape_control_chars(path)}': expected a regular file, not a symlink or special file"
+    )
     return False

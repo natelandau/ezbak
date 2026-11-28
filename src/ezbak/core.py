@@ -46,7 +46,7 @@ from ezbak.filters import (
     passes_filters,
     validate_storage_paths,
 )
-from ezbak.logging import instantiate_logger, log_validation_errors
+from ezbak.logging import escape_control_chars, instantiate_logger, log_validation_errors
 from ezbak.naming import backup_name_prefix, new_staging_filename
 from ezbak.no_follow import open_regular_file
 from ezbak.sources import (
@@ -158,10 +158,10 @@ def _expected_checksum(backend: StorageBackend, backup: Backup) -> str | None:
     expected = backend.get_checksum(backup)
     if expected is None:
         logger.warning(
-            f"No checksum sidecar for '{backup.name}'; restoring without integrity verification"
+            f"No checksum sidecar for '{backup.logging_name}'; restoring without integrity verification"
         )
         return None
-    logger.trace(f"Expected checksum for '{backup.name}': {expected}")
+    logger.trace(f"Expected checksum for '{backup.logging_name}': {expected}")
     return expected
 
 
@@ -236,7 +236,7 @@ def _data_filter_skipping_special_files(
     try:
         return tarfile.data_filter(member, dest_path)
     except tarfile.SpecialFileError:
-        logger.warning(f"Skip restore of special file: {member.name}")
+        logger.warning(f"Skip restore of special file: {escape_control_chars(member.name)}")
         return None
 
 
@@ -262,7 +262,7 @@ def _extract_all(*, archive: tarfile.TarFile, staging: Path) -> None:
     except KeyError as e:
         # str() of a KeyError is the repr of its argument, so read the argument directly.
         detail = e.args[0] if e.args else e
-        msg = f"Archive holds a hard link to a member it does not contain: {detail}"
+        msg = f"Archive holds a hard link to a member it does not contain: {escape_control_chars(str(detail))}"
         raise tarfile.ExtractError(msg) from e
     # getmembers() is cached by extractall, so this is not a re-read.
     logger.trace(f"Extracted {len(archive.getmembers())} entries to staging dir '{staging}'")
@@ -311,7 +311,7 @@ def _extract_archive(
         # The digest matched, so the archive is intact and the failure is a real
         # extraction problem (e.g. no space in staging). Re-raise for the caller.
         raise extract_error
-    logger.debug(f"Checksum verified for '{backup_name}'")
+    logger.debug(f"Checksum verified for '{escape_control_chars(backup_name)}'")
 
 
 @dataclass(frozen=True)
@@ -513,19 +513,26 @@ def _clear_stale_sqlite_sidecars(restored: Path, *, stale_candidates: set[str]) 
         # `-shm` is judged on its name alone, so this is the only thing standing between an
         # unrelated `notes-shm` and deletion.
         if not is_sqlite_database(restored):
-            logger.debug(f"Keeping '{sidecar}': '{restored.name}' is not a sqlite database")
+            logger.debug(
+                f"Keeping '{escape_control_chars(sidecar)}': "
+                f"'{escape_control_chars(restored.name)}' is not a sqlite database"
+            )
             return
 
         if not is_sqlite_sidecar(sidecar, suffix=suffix):
-            logger.debug(f"Keeping '{sidecar}': not a sqlite {suffix} file")
+            logger.debug(f"Keeping '{escape_control_chars(sidecar)}': not a sqlite {suffix} file")
             continue
 
         try:
             sidecar.unlink()
         except OSError as e:
-            logger.warning(f"Failed to remove stale sqlite journal '{sidecar}': {e}")
+            logger.warning(
+                f"Failed to remove stale sqlite journal '{escape_control_chars(sidecar)}': {e}"
+            )
         else:
-            logger.info(f"Removed stale sqlite journal beside restored file: {sidecar}")
+            logger.info(
+                f"Removed stale sqlite journal beside restored file: {escape_control_chars(sidecar)}"
+            )
 
 
 def _merge_move(src: Path, dst: Path) -> None:
@@ -849,7 +856,9 @@ class EZBak:
             ):
                 kept.append(path)
             else:
-                logger.debug(f"Skip sqlite snapshot of filtered-out database: {path}")
+                logger.debug(
+                    f"Skip sqlite snapshot of filtered-out database: {escape_control_chars(path)}"
+                )
 
         return kept
 
@@ -987,7 +996,7 @@ class EZBak:
             return
 
         if path in excluded_paths:
-            logger.trace(f"Skip live sqlite file: {path}")
+            logger.trace(f"Skip live sqlite file: {escape_control_chars(path)}")
             return
         include_pattern, exclude_pattern = compile_filter_patterns(
             self.settings.include_regex, self.settings.exclude_regex
@@ -1044,7 +1053,7 @@ class EZBak:
         Returns:
             bool: True if the backup was successfully restored.
         """
-        logger.debug(f"Restoring backup: {backup.name} ({backup.storage_type.value})")
+        logger.debug(f"Restoring backup: {backup.logging_name} ({backup.storage_type.value})")
         backend = self._backend_for(backup)
         tarfile_path = backend.prepare_for_restore(backup)
         if tarfile_path is None:
@@ -1176,7 +1185,7 @@ class EZBak:
                     f"'{storage_location.logging_name}'"
                 )
                 for backup in to_delete:
-                    logger.trace(f"Pruning '{backup.name}': kept by no retention rule")
+                    logger.trace(f"Pruning '{backup.logging_name}': kept by no retention rule")
                 backups_to_delete.extend(to_delete)
 
         logger.trace(
@@ -1322,7 +1331,7 @@ class EZBak:
 
         latest_backup = max(all_backups, key=lambda x: x.zoned_datetime.timestamp())
         logger.debug(
-            f"Identified latest backup: {latest_backup.name} ({latest_backup.storage_type.value})"
+            f"Identified latest backup: {latest_backup.logging_name} ({latest_backup.storage_type.value})"
         )
         return latest_backup
 
@@ -1458,7 +1467,7 @@ class EZBak:
             return None
 
         selected = max(candidates, key=lambda b: b.zoned_datetime.timestamp())
-        logger.debug(f"Selected backup as of {point_in_time}: {selected.name}")
+        logger.debug(f"Selected backup as of {point_in_time}: {selected.logging_name}")
         return selected
 
     def _log_no_backup(self, message: str) -> None:
@@ -1541,7 +1550,7 @@ class EZBak:
         logger.trace("Pruning backups")
         backups_to_delete = self._identify_backups_to_delete()
         logger.debug(
-            f"Prune targets ({len(backups_to_delete)}): {[x.name for x in backups_to_delete]}"
+            f"Prune targets ({len(backups_to_delete)}): {[x.logging_name for x in backups_to_delete]}"
         )
 
         # Dry run stops here: the caller inspects the returned targets (the CLI lists

@@ -10,6 +10,7 @@ from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
+from loguru import logger
 from pydantic import ValidationError
 from pytest_mock import MockerFixture
 from whenever import TimeZoneNotFoundError
@@ -133,6 +134,24 @@ def test_index_skips_files_that_are_not_backups_of_the_set(tmp_path, foreign_nam
     latest = app.get_latest_backup()
     assert latest is not None
     assert latest.name == "gitea-20260709T131941.tgz"
+
+
+def test_index_logs_a_storage_name_with_a_newline_on_one_line(tmp_path):
+    """Verify a file name holding a newline cannot forge an extra log line."""
+    # Given a storage location holding a foreign file whose name carries a forged log line
+    seed_backups(tmp_path, ["gitea-20260709T131941.tgz", "gitea-junk\nERROR | forged.tgz"])
+    app = ezbak(name="gitea", source_paths=[tmp_path], storage_paths=[tmp_path])
+    messages: list[str] = []
+    logger.add(messages.append, level="WARNING", format="{message}")
+
+    # When indexing the storage location
+    app.list_backups()
+
+    # Then the skip warning names the file with its newline escaped, on one line
+    skip_warnings = [m for m in messages if "junk" in m]
+    assert skip_warnings
+    assert all(m.count("\n") == 1 for m in skip_warnings)
+    assert all("gitea-junk\\nERROR | forged.tgz" in m for m in skip_warnings)
 
 
 def test_index_reads_the_timestamp_after_a_timestamp_shaped_set_name(tmp_path):
