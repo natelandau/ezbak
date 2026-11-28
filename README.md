@@ -24,7 +24,7 @@ uv tool install ezbak   # command-line tool
 docker pull ghcr.io/natelandau/ezbak:latest   # container
 ```
 
-ezbak requires Python 3.11 or higher.
+ezbak requires Python 3.11 or higher. A restore needs 3.11.13, 3.12.11, 3.13.4, or later. See [Installation](https://natelandau.github.io/ezbak/getting-started/installation/).
 
 ## Quickstart
 

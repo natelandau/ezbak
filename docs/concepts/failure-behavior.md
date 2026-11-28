@@ -126,6 +126,13 @@ succeeds. With `clean_before_restore`, ezbak empties the target as part of that
 final swap, so a failed download, read, or extract leaves the existing contents
 in place.
 
+A restore needs free space in the restore path for every file in the backup,
+because ezbak extracts the whole archive before the swap. ezbak measures the
+free space and the free inodes of the restore path when the restore starts. If
+the files in the archive need more than that, the restore stops with
+`RestoreFailedError` before the disk fills. ezbak then deletes the staging
+directory, and the target stays unchanged.
+
 !!! note "A failed swap preserves the extracted files"
 
     The final swap is the one point where the target can be left partial, for
@@ -139,6 +146,11 @@ With `use_checksums` enabled (the default), a checksum mismatch stops the restor
 with `RestoreFailedError` and leaves the target untouched. A corrupt archive
 never replaces your data. A missing or unreadable checksum file logs a warning,
 and the restore runs without verification.
+
+ezbak also refuses an archive that holds a sparse file. With checksum
+verification, it also refuses an archive with more than 1 MiB of data after its
+end. ezbak never writes either one, so either one means that the archive was
+made by hand or changed after the backup.
 
 See [Archive integrity checksums](checksums.md) for how ezbak writes and verifies
 a checksum file, and how you verify one by hand.

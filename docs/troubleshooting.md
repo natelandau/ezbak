@@ -30,6 +30,28 @@ because of a bad credential, an unreachable bucket, or a permission error.
 location is not an empty
 one](concepts/failure-behavior.md#an-unreadable-storage-location-is-not-an-empty-one).
 
+## A restore fails because the backup does not fit
+
+The error `Backup does not fit in '<restore path>'` means that the files in the
+archive need more space or more inodes than the restore path has free. ezbak
+stops before the disk fills and leaves the restore path unchanged.
+
+- Make the volume of the restore path larger, or delete data you do not need
+  from it.
+- If you restore with `clean_before_restore`, the existing contents stay on
+  disk until the extract completes. The volume needs room for the existing
+  contents and the backup together.
+
+See [Restore failures and
+clean-before-restore](concepts/failure-behavior.md#restore-failures-and-clean-before-restore).
+
+## A restore fails with "Restore requires Python"
+
+The running Python has a `tarfile` extraction filter with known bypasses, so
+ezbak refuses to restore. Upgrade Python to the release that the error names.
+For the minimum releases, see [Installation](getting-started/installation.md).
+The container bundles a Python that passes this check.
+
 ## A backup fails with bad S3 credentials or an unreachable bucket
 
 ezbak validates each storage location before it reports success, so a bad bucket

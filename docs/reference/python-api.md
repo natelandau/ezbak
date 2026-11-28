@@ -204,14 +204,14 @@ classDiagram
 
 | Exception | Raised when |
 | --- | --- |
-| `ConfigurationError` | A path or another precondition is invalid: no sources, a source that does not exist, a restore path that does not exist or that is, or contains, a storage location. |
+| `ConfigurationError` | A path or another precondition is invalid: no sources, a source that does not exist, a restore path that does not exist or that is, or contains, a storage location. A restore also raises it on a Python release that is older than the [minimum for a restore](../getting-started/installation.md). |
 | `StorageInitError` | A storage location cannot be initialized: bad credentials, an unreachable bucket. |
 | `StorageWriteError` | A backend cannot write an archive. |
 | `StorageReadError` | A backend cannot read an archive back for a restore. |
 | `StorageDeleteError` | A backend cannot delete an archive during a prune. |
 | `BackendNotFoundError` | Internal invariant failure: no backend handles a storage type. |
 | `BackupFailedError` | One or more storage locations cannot be written. |
-| `RestoreFailedError` | An archive cannot be downloaded, read, or extracted. |
+| `RestoreFailedError` | An archive cannot be downloaded, read, or extracted, does not fit in the free space of the restore path, or fails its checksum. |
 
 Import them from `ezbak.exceptions`:
 
@@ -243,9 +243,10 @@ The error carries two attributes:
 ### RestoreFailedError
 
 `restore_backup()` raises `RestoreFailedError` when it cannot download, read, or
-extract the archive. This matters most with `clean_before_restore`, which empties
-the target before the extract. Without the raised error, a silent failure leaves
-an empty directory and no signal.
+extract the archive. It also raises it when the files in the archive need more
+free space or more free inodes than the restore path has. After this error, the
+restore path is unchanged, also with `clean_before_restore`, because ezbak empties
+the target only after the extract succeeds.
 
 ```python
 from ezbak.exceptions import RestoreFailedError
