@@ -197,11 +197,11 @@ def _local_app_failing_sidecar_write(
     original_publish = local_module._publish_new_file
 
     # Fail only the sidecar, so the archive reaching disk proves the failure is contained
-    def _publish(*, dst: Path, write: Callable[[BinaryIO], object], mode: int) -> None:
+    def _publish(*, dst: Path, write: Callable[[BinaryIO], object]) -> None:
         if dst.name.endswith(".sha256"):
             msg = f"Read-only file system: {dst}"
             raise OSError(msg)
-        original_publish(dst=dst, write=write, mode=mode)
+        original_publish(dst=dst, write=write)
 
     mocker.patch.object(local_module, "_publish_new_file", side_effect=_publish)
     app = make_s3_app(aws_s3_bucket_name=None, storage_paths=[dest])
