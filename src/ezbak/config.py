@@ -283,6 +283,15 @@ class BackupConfig(BaseModel):
             msg = "No backup name provided"
             raise ValueError(msg)
 
+        # Every backup and object name starts with the set name, so a printable set name
+        # keeps control characters out of the names ezbak writes and logs
+        if not self.name.isprintable():
+            msg = (
+                f"Backup name {self.name!r} contains a control character; "
+                "use printable characters only"
+            )
+            raise ValueError(msg)
+
         if not self.storage_paths and not self.aws_s3_bucket_name:
             msg = "No storage configured: set storage_paths and/or aws_s3_bucket_name"
             raise ValueError(msg)
