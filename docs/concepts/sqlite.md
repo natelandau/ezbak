@@ -381,6 +381,15 @@ temporary space. Size the writable layer of the container, or its temporary
 volume, to match. ezbak deletes the snapshots as soon as it writes the archive,
 whether the run succeeded or failed.
 
+Before ezbak copies a database, it compares the size of the copy with the free
+space in the temporary directory. If the copy does not fit, the backup fails and
+ezbak writes no part of the copy. A sparse database file can need much more space
+than it occupies on disk, because the copy writes each hole as data.
+
+```text
+Refusing to copy '/data/app.db': the copy needs 1099511627776 bytes, more than the filesystem it is written to has free (52428800000 bytes at '/tmp/tmpk2x9/sqlite-3f2a1c/000')
+```
+
 ## What ezbak does not snapshot
 
 ezbak supports SQLite because it is a file on disk that Python reads with no

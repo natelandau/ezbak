@@ -31,6 +31,17 @@ you never need to restore them.
     contains a symlink fails the backup. See
     [Identity and sources](../reference/configuration.md#identity-and-sources).
 
+!!! note "Sparse files are archived at full size"
+
+    The archive holds each hole of a sparse file as zeros, so ezbak reads the
+    full apparent size of the file. If the apparent size is at least 16 times the
+    space that the file occupies on disk, and 1 GiB larger, ezbak logs a warning
+    that names the file.
+
+    ```text
+    WARNING | Backing up a sparse file at its full apparent size: /data/disk.img (1099511627776 bytes apparent, 8192 bytes allocated)
+    ```
+
 ## Include and exclude regular expressions
 
 Two options filter the file list. ezbak matches each one against the path of the

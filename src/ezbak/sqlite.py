@@ -23,6 +23,7 @@ from urllib.parse import quote
 
 from loguru import logger
 
+from ezbak.constants import COPY_CHUNK_SIZE
 from ezbak.exceptions import ConfigurationError, SqliteSnapshotError
 from ezbak.no_follow import NO_FOLLOW_READ_FLAGS
 from ezbak.sources import open_source
@@ -37,6 +38,7 @@ SQLITE_WRITE_LOCK_HELD: str = "another process is holding a write lock"
 SQLITE_SUPER_JOURNAL_REFUSED: str = "it names a super-journal"
 SQLITE_HOT_JOURNAL_CHANGED: str = "or its hot journal changed while ezbak copied them"
 SQLITE_WORKER_OUTPUT_REJECTED: str = "to leave a regular file it owns with one link"
+SQLITE_SNAPSHOT_EXCEEDS_FREE_SPACE: str = "than the filesystem it is written to has free"
 
 # How long a snapshot's integrity check may run. The check evaluates expressions the service's
 # schema defines, such as virtual generated columns, for every row, so a tiny database can make
@@ -57,35 +59,84 @@ _VERIFY_PROGRESS_INTERVAL: int = 100
 _SQLITE_FAILURES: tuple[type[Exception], ...] = (sqlite3.Error, OSError, MemoryError)
 
 
+def _refuse_copy_larger_than_free_space(source: Path, *, size: int, dest: Path) -> None:
+    """Refuse a copy before writing it when the filesystem it is written to cannot hold it.
+
+    A copy expands every hole in a sparse source into allocated blocks, and a database whose
+    header page count SQLite ignores is copied at its full apparent size. Without this check
+    a large sparse file would fill staging until the write failed with ENOSPC.
+
+    Args:
+        source (Path): The file being copied, named in the error.
+        size (int): How many bytes the copy writes.
+        dest (Path): The destination file; its directory must exist.
+
+    Raises:
+        SqliteSnapshotError: If `size` exceeds the free space on the destination's filesystem.
+    """
+    free = shutil.disk_usage(dest.parent).free
+    if size > free:
+        msg = (
+            f"Refusing to copy '{source}': the copy needs {size} bytes, more "
+            f"{SQLITE_SNAPSHOT_EXCEEDS_FREE_SPACE} ({free} bytes at '{dest.parent}')"
+        )
+        raise SqliteSnapshotError(msg)
+
+
 def _copy_read_only(source: Path, *, dest: Path) -> None:
     """Copy `source` to `dest` through the online-backup API over a read-only connection.
 
-    Raises `TimeoutError` (an `OSError`, so callers already handle it) when another process
-    holds a write lock past `SQLITE_BACKUP_LOCK_TIMEOUT_SECONDS`.
+    A copy that would not fit in the free space of the filesystem it is written to is refused
+    before any page is written.
 
     Args:
         source (Path): The database to copy.
         dest (Path): The destination file, overwritten if present.
+
+    Raises:
+        TimeoutError: If another process holds a lock on the source or destination past
+            `SQLITE_BACKUP_LOCK_TIMEOUT_SECONDS`. It is an `OSError`, which callers handle.
+        sqlite3.OperationalError: If reading the database's size fails for another reason.
     """
     # The path is percent-encoded because SQLite parses a URI filename, so a bare '?', '#', or
     # '%' in it would be structure.
     dsn = f"file:{quote(str(source))}?mode=ro"
     deadline = time.monotonic() + SQLITE_BACKUP_LOCK_TIMEOUT_SECONDS
+    timed_out = (
+        f"Timed out after {SQLITE_BACKUP_LOCK_TIMEOUT_SECONDS:.0f}s waiting to copy "
+        f"'{source}': {SQLITE_WRITE_LOCK_HELD}"
+    )
 
     def _abort_when_stuck(*_: int) -> None:
         # backup() invokes this after every step, including the ones it retries on
-        # SQLITE_BUSY, which is the only way out of its otherwise unbounded retry loop.
+        # SQLITE_BUSY, which is the only way out of its otherwise unbounded retry loop. The
+        # read transaction keeps the source from returning SQLITE_BUSY, but a lock on the
+        # destination still does.
         if time.monotonic() >= deadline:
-            msg = (
-                f"Timed out after {SQLITE_BACKUP_LOCK_TIMEOUT_SECONDS:.0f}s waiting to copy "
-                f"'{source}': {SQLITE_WRITE_LOCK_HELD}"
-            )
-            raise TimeoutError(msg)
+            raise TimeoutError(timed_out)
 
+    # The busy timeout bounds the wait for the read lock on the source. The destination gets
+    # none because backup() already retries it, and the deadline bounds those retries.
     with (
-        closing(sqlite3.connect(dsn, uri=True)) as src_conn,
-        closing(sqlite3.connect(dest)) as dest_conn,
+        closing(
+            sqlite3.connect(dsn, uri=True, timeout=SQLITE_BACKUP_LOCK_TIMEOUT_SECONDS)
+        ) as src_conn,
+        closing(sqlite3.connect(dest, timeout=0)) as dest_conn,
     ):
+        # The read transaction pins the database at one size until the copy finishes, so the
+        # size checked here is the size the backup writes.
+        src_conn.execute("BEGIN")
+        try:
+            (size,) = src_conn.execute(
+                "SELECT page_count * page_size FROM pragma_page_count(), pragma_page_size()"
+            ).fetchone()
+        except sqlite3.OperationalError as e:
+            # The low byte is the primary result code, so SQLITE_BUSY_RECOVERY and the other
+            # extended busy codes count as a lock wait too.
+            if getattr(e, "sqlite_errorcode", 0) & 0xFF == sqlite3.SQLITE_BUSY:
+                raise TimeoutError(timed_out) from e
+            raise
+        _refuse_copy_larger_than_free_space(source, size=size, dest=dest)
         src_conn.backup(dest_conn, progress=_abort_when_stuck)
 
 
@@ -101,15 +152,23 @@ def _copy_regular_file(source: Path, *, dest: Path) -> None:
         dest (Path): The new file to create. It must not exist.
 
     Raises:
-        SqliteSnapshotError: If `source` is not a regular file.
+        SqliteSnapshotError: If `source` is not a regular file or would not fit in the free
+            space of the filesystem it is written to.
     """
     fd = os.open(source, flags=NO_FOLLOW_READ_FLAGS)
     with os.fdopen(fd, mode="rb") as src_file:
-        if not stat.S_ISREG(os.fstat(src_file.fileno()).st_mode):
+        source_stat = os.fstat(src_file.fileno())
+        if not stat.S_ISREG(source_stat.st_mode):
             msg = f"Expected '{source}' to be a regular file"
             raise SqliteSnapshotError(msg)
+        _refuse_copy_larger_than_free_space(source, size=source_stat.st_size, dest=dest)
         with dest.open("xb") as dest_file:
-            shutil.copyfileobj(fsrc=src_file, fdst=dest_file)
+            # Stop at the checked size so a file that grows mid-copy cannot outrun the check.
+            # The caller's identity check then rejects the changed file.
+            remaining = source_stat.st_size
+            while remaining > 0 and (chunk := src_file.read(min(remaining, COPY_CHUNK_SIZE))):
+                dest_file.write(chunk)
+                remaining -= len(chunk)
 
 
 def _file_identity(path: Path) -> tuple[int, int, int]:
