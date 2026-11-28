@@ -57,7 +57,8 @@ docker run -it \
 ## Scheduled backup
 
 Add `EZBAK_CRON` to keep the container running and back up on a schedule. Set
-`TZ` so the schedule and the retention calendar use your timezone.
+`TZ` so the schedule and the retention calendar use your timezone. `EZBAK_TZ`
+changes the retention calendar only, not the schedule.
 
 ```bash
 docker run -d \

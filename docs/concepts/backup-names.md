@@ -63,7 +63,8 @@ The configured timezone controls these items:
 
 In a container, set the timezone with the `TZ` environment variable. To override
 the system timezone, set the `tz` option (`EZBAK_TZ`) instead. If neither is set,
-ezbak uses the system timezone of the host. See
+ezbak uses the system timezone of the host. The cron schedule always follows the
+system timezone. See
 [Environment variables](../reference/environment-variables.md).
 
 !!! note "A name without a Z in the repeated hour"

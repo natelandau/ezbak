@@ -184,7 +184,9 @@ you have to set both together. See [Restore backups](../guides/restore.md).
 | system timezone | `TZ` | container only | `Etc/UTC` |
 
 `cron` turns the container into a scheduled service. `tz` sets the timezone for
-the retention calendar and for restore dates. Backup names always use UTC. When
+the retention calendar, for restore dates, and for backup names without a `Z`.
+New backup names always use UTC. The `cron` schedule follows the system timezone
+only, so `tz` does not change it. When
 `tz` is unset, ezbak uses the system timezone, which the `TZ` environment
 variable controls inside a container. `TZ` is a standard system variable, not an
 `EZBAK_` option, so it has no library field and no CLI flag. See

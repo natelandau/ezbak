@@ -63,7 +63,8 @@ comes from one of two places:
   container. The image ships with `TZ=Etc/UTC`, so an unconfigured container
   uses UTC.
 - `EZBAK_TZ` sets the `tz` field of ezbak directly and overrides the system
-  timezone.
+  timezone. It does not change the `EZBAK_CRON` schedule, which always follows
+  `TZ`.
 
 Set one of the two so that retention days and restore dates match your local
 time. For the timestamp format, see [Backup names](../concepts/backup-names.md).
