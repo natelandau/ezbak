@@ -161,8 +161,10 @@ one](../concepts/failure-behavior.md#an-unreadable-storage-location-is-not-an-em
 
 `skip_restore_if_populated` skips the restore, as a success, when the target
 already holds data other than benign noise: OS noise files, `lost+found`, and the
-`.ezbak-restore-*` staging directories of ezbak. `clean_before_restore` bypasses
-this guard. `chown_uid` and `chown_gid` set ownership on the restored files, and
+`.ezbak-restore-*` staging directories and marker file of ezbak. If a restore did
+not finish, the next restore runs even when the target holds data. See [Failure
+behavior](../concepts/failure-behavior.md). `clean_before_restore` bypasses this
+guard. `chown_uid` and `chown_gid` set ownership on the restored files, and
 you have to set both together. See [Restore backups](../guides/restore.md).
 
 !!! note "skip_if_no_backup is for the CLI and container"

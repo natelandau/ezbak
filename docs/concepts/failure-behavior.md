@@ -140,6 +140,17 @@ directory, and the target stays unchanged.
     `.ezbak-restore-*` directory inside the target, so you can recover them by
     hand. It still raises `RestoreFailedError`.
 
+    Before the swap, ezbak writes a `.ezbak-restore-incomplete` file into the
+    target and deletes it after the swap succeeds. If the next restore finds this
+    file, it logs a warning and restores again, even with
+    `skip_restore_if_populated` set. If the unfinished restore used
+    `clean_before_restore`, the next restore also empties the target first. ezbak
+    keeps the preserved directory until that restore succeeds.
+
+    ezbak reserves the `.ezbak-restore-` name prefix in the restore path. If a
+    top-level entry in the archive has a name with this prefix, ezbak does not
+    restore that entry and logs a warning.
+
 ## Checksum verification on restore
 
 With `use_checksums` enabled (the default), a checksum mismatch stops the restore

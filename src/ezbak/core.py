@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import posixpath
 import re
 import shutil
 import sys
@@ -79,6 +80,20 @@ PeriodUnit = Literal["years", "months", "days", "hours", "minutes", "seconds"]
 # Prefix for the temporary staging dir created inside a restore target. Shared by
 # the dir creation and the orphan-reaping glob so the two never drift apart.
 _STAGING_PREFIX = ".ezbak-restore-"
+# Written into the restore path before the commit and removed once the commit succeeds, so a
+# restore that finds it knows the last commit stopped partway. It carries the staging prefix so
+# the populated check ignores it and no archive member can take its name.
+INCOMPLETE_RESTORE_MARKER = f"{_STAGING_PREFIX}incomplete"
+# Warning logged, followed by the restore path, when a restore finds INCOMPLETE_RESTORE_MARKER.
+INCOMPLETE_RESTORE_WARNING = "A previous restore did not finish"
+# Line in the marker that records the unfinished restore emptied the restore path first, so a
+# redo repeats it instead of leaving behind files that restore had not yet deleted.
+_MARKER_CLEAN_LINE = "clean_before_restore: true"
+# The marker holds a sentence and at most one mode line; reading more guards against a planted file.
+_MARKER_READ_LIMIT = 4096
+# Warning logged, followed by the member name, for an archive member that restore leaves out
+# because its top-level name starts with the staging prefix.
+SKIPPED_RESERVED_MEMBER_WARNING = "Skip restore of archive member with a name reserved for ezbak"
 
 # tarfile stops reading at the end-of-archive marker, which leaves only the compressed
 # record padding and the 8-byte gzip trailer unread in an archive ezbak wrote.
@@ -262,6 +277,20 @@ def _free_capacity(path: Path) -> _FreeCapacity:
     )
 
 
+def _is_reserved_member_name(name: str) -> bool:
+    """Return True if an archive member's top-level name starts with the restore staging prefix.
+
+    Returns:
+        bool: True for a member that must not be restored.
+    """
+    # The substring test keeps path normalizing off nearly every member.
+    if _STAGING_PREFIX not in name:
+        return False
+    # normpath, unlike pathlib, collapses "a/../", so such a name cannot reach the top level
+    # unchecked.
+    return posixpath.normpath(name).split("/")[0].startswith(_STAGING_PREFIX)
+
+
 class _RestoreMemberFilter:
     """Extraction filter that applies the "data" filter and stops once the restore cannot fit.
 
@@ -279,11 +308,14 @@ class _RestoreMemberFilter:
         self._counted_directories: set[str] = set()
 
     def __call__(self, member: tarfile.TarInfo, dest_path: str) -> tarfile.TarInfo | None:
-        """Filter one archive member, skipping special files instead of failing.
+        """Filter one archive member, skipping special files and reserved names instead of failing.
 
         An archive can hold a FIFO or device node, which the "data" filter refuses
         outright. Skipping the member keeps one file that holds no data from failing the
-        whole restore.
+        whole restore. A top-level member named with the staging prefix is skipped too:
+        the populated check would ignore it and a later orphan reap would delete it. Such
+        a name only reaches an archive when ezbak's own leftovers in a source were backed
+        up, so it is left out rather than failing the restore.
 
         Fails through `_fail_restore` rather than a tarfile error, so the checksum path
         does not read the rest of a possibly huge archive just to verify a restore that
@@ -294,7 +326,7 @@ class _RestoreMemberFilter:
             dest_path (str): The extraction destination.
 
         Returns:
-            tarfile.TarInfo | None: The filtered member, or None to skip a special file.
+            tarfile.TarInfo | None: The filtered member, or None to skip it.
         """
         if member.sparse is not None:
             _fail_restore(
@@ -304,6 +336,11 @@ class _RestoreMemberFilter:
             filtered = tarfile.data_filter(member=member, dest_path=dest_path)
         except tarfile.SpecialFileError:
             logger.warning(f"Skip restore of special file: {escape_control_chars(member.name)}")
+            return None
+        if _is_reserved_member_name(filtered.name):
+            logger.warning(
+                f"{SKIPPED_RESERVED_MEMBER_WARNING}: {escape_control_chars(member.name)}"
+            )
             return None
 
         if filtered.isdir():
@@ -535,6 +572,9 @@ def _is_within(inner: Path, outer: Path, mounts: list[_Mount]) -> bool:
 def _assert_restore_path_clear_of_storage(dest: Path, storage_paths: list[Path] | None) -> None:
     """Reject a restore target that is or contains a local storage location.
 
+    `dest` must already be resolved, so the guard checks the same directory every later
+    restore step writes to.
+
     A clean restore empties `dest`, which destroys any backup archives at or below it.
     An overlay restore is no safer: an archive member named after the storage dir
     replaces it, and a backup whose source held the storage dir puts pruned archives
@@ -549,11 +589,10 @@ def _assert_restore_path_clear_of_storage(dest: Path, storage_paths: list[Path] 
     """
     if not storage_paths:
         return
-    dest_resolved = dest.resolve()
     mounts = _read_mount_table()
     for storage_path in storage_paths:
         storage_resolved = Path(storage_path).expanduser().resolve()
-        if _is_within(inner=storage_resolved, outer=dest_resolved, mounts=mounts):
+        if _is_within(inner=storage_resolved, outer=dest, mounts=mounts):
             msg = (
                 f"Restore path '{dest}' is or contains storage location "
                 f"'{storage_resolved}'; restoring there could delete or overwrite the backups. "
@@ -582,17 +621,18 @@ def _is_restore_target_populated(dest: Path) -> bool:
 
 
 def _reap_orphaned_staging(destination: Path) -> None:
-    """Remove staging dirs left inside `destination` by a hard-killed prior restore.
+    """Remove staging dirs left inside `destination` by an earlier restore that did not finish.
 
-    Only needed before an overlay restore: a clean restore's commit loop removes
-    every destination entry regardless. Removing any individual orphan is best
-    effort, but an unreadable destination aborts (via `_fail_restore`) so the
-    failure honors the caller's RestoreFailedError contract.
+    Never call it while the incomplete-restore marker is present and the commit has not yet
+    succeeded: a failed commit's staging dir holds the restored files that commit had not yet
+    moved, and nothing else does. Reaping is best effort, so a failure only logs a warning and
+    never fails a restore whose commit already succeeded.
     """
     try:
         stale_dirs = list(destination.glob(f"{_STAGING_PREFIX}*"))
     except OSError as e:
-        _fail_restore(f"Failed to list orphaned staging dirs in '{destination}': {e}", e)
+        logger.warning(f"Failed to list orphaned staging dirs in '{destination}': {e}")
+        return
 
     for stale in stale_dirs:
         if stale.is_dir() and not stale.is_symlink():
@@ -601,6 +641,94 @@ def _reap_orphaned_staging(destination: Path) -> None:
                 shutil.rmtree(stale)
             except OSError as e:
                 logger.warning(f"Failed to remove orphaned staging dir '{stale}': {e}")
+
+
+def _has_incomplete_restore_marker(destination: Path) -> bool:
+    """Return True if a previous restore into `destination` stopped partway through its commit.
+
+    An unreadable restore path aborts (via `_fail_restore`) rather than being read as no marker.
+    """
+    marker = destination / INCOMPLETE_RESTORE_MARKER
+    try:
+        marker.lstat()
+    except FileNotFoundError:
+        return False
+    except OSError as e:
+        _fail_restore(f"Failed to check for an incomplete restore marker at '{marker}': {e}", e)
+    return True
+
+
+def _refuse_symlinked_restore_path(destination: Path) -> None:
+    """Fail the restore if the resolved restore path has since been replaced by a symlink.
+
+    restore_backup resolves the configured path once, so a symlink the operator configured is
+    already followed. A symlink found here appeared afterward, and writing through it would put
+    the restored files, or a clean restore's deletions, in another directory. Aborts via
+    `_fail_restore`.
+    """
+    if destination.is_symlink():
+        _fail_restore(
+            f"Restore path '{destination}' was replaced by a symlink during the restore; "
+            f"refusing to write through it"
+        )
+
+
+def _mark_restore_incomplete(destination: Path, *, clean: bool) -> None:
+    """Write the incomplete-restore marker just before the commit starts changing `destination`.
+
+    A commit that fails, or a process killed mid-commit, leaves the marker behind, so the next
+    restore knows the restore path is partly restored and whether to redo it as a clean
+    restore. Aborts via `_fail_restore` when the marker cannot be written; the restore path is
+    still untouched at that point.
+
+    Args:
+        destination (Path): The restore path about to be changed.
+        clean (bool): Whether the commit empties the restore path first.
+    """
+    marker = destination / INCOMPLETE_RESTORE_MARKER
+    body = (
+        "An ezbak restore into this directory did not finish. "
+        "The next restore ignores skip_restore_if_populated and restores again.\n"
+    )
+    if clean:
+        body += f"{_MARKER_CLEAN_LINE}\n"
+    try:
+        # Exclusive create after removing any earlier marker, so a symlink planted at the
+        # marker's name is replaced instead of written through.
+        _remove_path(marker)
+        with marker.open(mode="x", encoding="utf-8") as f:
+            f.write(body)
+    except OSError as e:
+        _fail_restore(f"Failed to write incomplete restore marker '{marker}': {e}", e)
+
+
+def _incomplete_restore_was_clean(destination: Path) -> bool:
+    """Return True if the unfinished restore that left the marker emptied the restore path first.
+
+    An unreadable marker counts as an overlay restore, because a redo that keeps extra files is
+    recoverable and one that deletes them is not.
+    """
+    marker = destination / INCOMPLETE_RESTORE_MARKER
+    try:
+        with open_regular_file(marker) as f:
+            lines = f.read(_MARKER_READ_LIMIT).decode(errors="replace").splitlines()
+    except OSError as e:
+        logger.warning(f"Failed to read '{marker}'; redoing the restore without cleaning: {e}")
+        return False
+    return _MARKER_CLEAN_LINE in lines
+
+
+def _clear_incomplete_restore(destination: Path) -> None:
+    """Remove leftover staging dirs and the incomplete-restore marker after a successful commit."""
+    _reap_orphaned_staging(destination)
+    marker = destination / INCOMPLETE_RESTORE_MARKER
+    try:
+        marker.unlink(missing_ok=True)
+    except OSError as e:
+        logger.warning(
+            f"Restore succeeded but failed to remove '{marker}'; the next restore "
+            f"will run again even if the restore path is populated: {e}"
+        )
 
 
 def _clear_stale_sqlite_sidecars(restored: Path, *, stale_candidates: set[str]) -> None:
@@ -687,14 +815,15 @@ def _merge_move(src: Path, dst: Path) -> None:
 def _commit_restore(staging: Path, dest: Path, *, clean: bool) -> None:
     """Swap the extracted staging tree into the live destination.
 
-    In clean mode, remove every existing entry in `dest` except `staging` itself,
-    then move the staged contents in. This runs only after a fully successful
-    extract, so the destination is emptied at the last possible moment. The
-    caller removes `staging` afterward.
+    In clean mode, remove every existing entry in `dest` except ezbak's own staging
+    dirs and incomplete-restore marker, then move the staged contents in. This runs
+    only after a fully successful extract, so the destination is emptied at the last
+    possible moment. Keeping the marker means a failure partway still shows on the
+    next run. The caller removes staging, older staging dirs, and the marker afterward.
     """
     if clean:
         for entry in dest.iterdir():
-            if entry == staging:
+            if entry.name.startswith(_STAGING_PREFIX):
                 continue
             _remove_path(entry)
         logger.info("Cleaned all files in restore path before restore")
@@ -1179,7 +1308,7 @@ class EZBak:
             _fail_restore(f"Backup archive is missing from storage: {backup.name}")
 
         # From here the backend may hold a staged download, so every exit path,
-        # including failures before the extract starts (sidecar fetch, orphan reap,
+        # including failures before the extract starts (sidecar fetch, symlink check,
         # staging mkdtemp), must run cleanup_restore_artifact or the download leaks.
         try:
             # use_checksums is the master switch: when off, skip verification entirely
@@ -1192,9 +1321,13 @@ class EZBak:
                 else None
             )
 
-            # Reap staging dirs orphaned by a hard kill of a prior restore. Restores to
-            # a given target are not concurrent, so removing our own scratch dirs is safe.
-            if not clean:
+            # Checked before staging too, so a swapped restore path never receives the extract.
+            _refuse_symlinked_restore_path(destination)
+
+            # Without the marker, every staging dir is a throwaway from a restore that never
+            # reached its commit. Reaping it before the extract keeps the volume from holding
+            # two restores' worth of files at once.
+            if not _has_incomplete_restore_marker(destination):
                 _reap_orphaned_staging(destination)
 
             # Stage inside the destination (a child, not a sibling) so the commit is a
@@ -1236,6 +1369,8 @@ class EZBak:
                     )
 
                 # Commit only after a fully successful extract.
+                _refuse_symlinked_restore_path(destination)
+                _mark_restore_incomplete(destination, clean=clean)
                 try:
                     _commit_restore(staging=staging, dest=destination, clean=clean)
                 except OSError as e:
@@ -1252,12 +1387,14 @@ class EZBak:
             finally:
                 # Remove staging on success and on extract failure (throwaway). Only a
                 # commit failure preserves it (see above), because the destination is
-                # then partial and staging holds the sole clean copy of the restore.
+                # then partial and staging holds the restored files it had not yet moved.
                 if not commit_failed:
                     try:
                         shutil.rmtree(staging)
                     except OSError as e:
                         logger.warning(f"Failed to remove restore staging dir '{staging}': {e}")
+
+            _clear_incomplete_restore(destination)
         finally:
             backend.cleanup_restore_artifact(tarfile_path)
 
@@ -1731,12 +1868,16 @@ class EZBak:
             msg = "No restore path provided and none configured"
             raise ConfigurationError(msg)
 
+        # Resolve once and use the result for every later step, so a symlink the operator
+        # configured is followed exactly once and the storage guard checks the directory
+        # the restore writes to.
         try:
-            dest = Path(target_path).expanduser().absolute()
+            dest = Path(target_path).expanduser().resolve()
         except (TypeError, ValueError, OSError, RuntimeError) as e:
             # Covers a bad-type restore path (TypeError), an unresolvable ~ home
-            # (RuntimeError from expanduser), and a removed cwd for a relative path
-            # (OSError from absolute()), all of which mean the restore path is unusable.
+            # (RuntimeError from expanduser), a symlink loop (RuntimeError or OSError from
+            # resolve()), and a removed cwd for a relative path, all of which mean the
+            # restore path is unusable.
             msg = f"Invalid restore path: {target_path}"
             raise ConfigurationError(msg) from e
 
@@ -1750,11 +1891,34 @@ class EZBak:
 
         _assert_restore_path_clear_of_storage(dest, self.settings.storage_paths)
 
+        # A restore whose commit failed left the target partly restored, which the populated
+        # guard below would mistake for real data.
+        prior_commit_failed = _has_incomplete_restore_marker(dest)
+        if prior_commit_failed:
+            redo_clean = not effective_clean and _incomplete_restore_was_clean(dest)
+            notes = [
+                note
+                for note, applies in (
+                    (
+                        "ignoring skip_restore_if_populated",
+                        self.settings.skip_restore_if_populated and not effective_clean,
+                    ),
+                    ("cleaning the restore path as the unfinished restore did", redo_clean),
+                )
+                if applies
+            ]
+            logger.warning(
+                f"{INCOMPLETE_RESTORE_WARNING} in '{dest}', which may be partly restored"
+                + "".join(f"; {note}" for note in notes)
+            )
+            effective_clean = effective_clean or redo_clean
+
         # Leave existing data alone: a populated target is a success no-op.
         # clean_before_restore bypasses it (an explicit replace).
         if (
             self.settings.skip_restore_if_populated
             and not effective_clean
+            and not prior_commit_failed
             and _is_restore_target_populated(dest)
         ):
             logger.info(f"Restore target '{dest}' already contains data; skipping restore")
@@ -1780,5 +1944,9 @@ class EZBak:
         # still work on an older Python
         _assert_patched_tarfile_filter()
         # _do_restore returns True or raises RestoreFailedError; a return means success.
-        self._do_restore(backup=target, destination=dest, clean=effective_clean)
+        self._do_restore(
+            backup=target,
+            destination=dest,
+            clean=effective_clean,
+        )
         return RestoreOutcome.RESTORED
