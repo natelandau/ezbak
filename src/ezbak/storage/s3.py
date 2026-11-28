@@ -121,6 +121,13 @@ class S3Backend(StorageBackend):
             StorageWriteError: If the upload fails.
         """
         backup_name = storage_location.generate_new_backup_name()
+        # Build the Backup first: an unknown tz raises here, before an object is left behind
+        backup = Backup(
+            storage_type=StorageType.AWS,
+            name=backup_name,
+            tz=self.settings.tz,
+            storage_path=self.settings.aws_s3_bucket_prefix,
+        )
         logger.debug(f"Upload tmp backup to S3: {backup_name}")
         try:
             self.aws_service.upload_object(file=tmp_backup, name=backup_name)
@@ -130,12 +137,6 @@ class S3Backend(StorageBackend):
             raise StorageWriteError(msg) from e
         logger.info(f"S3 created: {backup_name}")
 
-        backup = Backup(
-            storage_type=StorageType.AWS,
-            name=backup_name,
-            tz=self.settings.tz,
-            storage_path=self.settings.aws_s3_bucket_prefix,
-        )
         self._store_sidecar(backup=backup, checksum=checksum)
         return backup
 

@@ -92,11 +92,12 @@ location, then correct the same credential or connectivity problem described
 above. See [An unreadable storage location is not an empty
 one](concepts/failure-behavior.md#an-unreadable-storage-location-is-not-an-empty-one).
 
-## Backup timestamps are in the wrong timezone
+## Backups land in the wrong retention day or week
 
-Timestamps use the timezone that ezbak is configured with. When none is set,
-ezbak uses the system timezone. The container image sets that to `Etc/UTC`, so an
-unconfigured container stamps timestamps in UTC.
+Backup names always use UTC, so a name that ends in `Z` shows UTC time. The
+retention calendar and restore dates use the timezone that ezbak is configured
+with. If none is set, ezbak uses the system timezone. The container image sets
+that to `Etc/UTC`, so an unconfigured container counts days and weeks in UTC.
 
 - In a container, set `TZ` to your IANA timezone, for example
   `TZ=America/New_York`.

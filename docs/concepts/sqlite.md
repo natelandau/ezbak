@@ -238,7 +238,7 @@ database.
 
 The result is an archive identical in shape to one taken of a stopped service:
 
-```text title="tar -tzf gitea-20260731T185220.tgz"
+```text title="tar -tzf gitea-20260731T185220Z.tgz"
 data/notes.txt
 data/sessions/
 data/gitea.db

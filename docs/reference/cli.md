@@ -65,7 +65,7 @@ and an S3 set. The command takes no options beyond the global ones.
 ezbak --name my-documents --storage ~/Backups list
 ```
 
-Each entry includes the full `YYYYMMDDTHHMMSS` timestamp. A local backup prints
+Each entry includes the full `YYYYMMDDTHHMMSSZ` timestamp. A local backup prints
 the full path, and an S3 backup prints the object name. Pass that timestamp to
 `restore --restore-date` to restore that exact backup.
 
@@ -143,9 +143,10 @@ ezbak --name my-documents --storage ~/Backups \
 ```
 
 `--restore-date` accepts six formats, from a year down to a second: `YYYY`,
-`YYYYMM`, `YYYYMMDD`, `YYYYMMDDTHH`, `YYYYMMDDTHHMM`, and `YYYYMMDDTHHMMSS`. It
-restores the newest backup at or before the end of the period you name, not the
-one closest to it. For the matching rule, see
+`YYYYMM`, `YYYYMMDD`, `YYYYMMDDTHH`, `YYYYMMDDTHHMM`, and `YYYYMMDDTHHMMSS`. A
+trailing `Z` reads the date in UTC. Without it, ezbak reads the date in the
+configured timezone. It restores the newest backup at or before the end of the
+period you name, not the one closest to it. For the matching rule, see
 [Restore backups](../guides/restore.md).
 
 ## Exit codes

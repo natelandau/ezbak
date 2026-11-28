@@ -90,6 +90,22 @@ def test_zero_calendar_rule_beside_a_set_rule_is_ignored(tmp_path: Path) -> None
     assert {b.timestamp for b in keep} == {"20250103T090000"}
 
 
+def test_keep_last_orders_legacy_and_utc_names_by_instant(tmp_path: Path) -> None:
+    """Verify keep_last keeps the newest backup when legacy local-time and UTC names mix."""
+    # Given a legacy name at 01:30 EDT (05:30 UTC) and a UTC name at 06:00 UTC (01:00 EST)
+    backups = [
+        Backup(name=name, storage_type=StorageType.LOCAL, tz="America/New_York")
+        for name in ("test-20261101T013000.tgz", "test-20261101T060000Z.tgz")
+    ]
+    mgr = RetentionPolicyManager(keep_last=1)
+
+    # When keeping only the newest backup
+    keep = mgr.backups_to_keep(backups)
+
+    # Then the UTC name survives, though its wall-clock digits are earlier
+    assert {b.name for b in keep} == {"test-20261101T060000Z.tgz"}
+
+
 def test_union_overlap(tmp_path):
     """Verify keep_last and keep_daily union without double-counting overlap."""
     # Given hourly backups on day 1 plus one per prior day (3 days total)

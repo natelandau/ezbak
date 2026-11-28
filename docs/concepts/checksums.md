@@ -19,8 +19,8 @@ state.
 Next to each archive, ezbak writes a companion file with the same name plus a
 `.sha256` extension. This companion is the checksum file.
 
-```text title="my-documents-20241215T143022.tgz.sha256"
-9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08  my-documents-20241215T143022.tgz
+```text title="my-documents-20241215T143022Z.tgz.sha256"
+9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08  my-documents-20241215T143022Z.tgz
 ```
 
 The content is one line in the format the `sha256sum` tool produces: the hex
@@ -86,7 +86,7 @@ verify an archive without ezbak. Run this command from the directory that holds
 both files:
 
 ```bash
-sha256sum -c my-documents-20241215T143022.tgz.sha256
+sha256sum -c my-documents-20241215T143022Z.tgz.sha256
 ```
 
 A match prints `OK`. A mismatch prints `FAILED` and exits non-zero.

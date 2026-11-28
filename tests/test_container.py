@@ -28,7 +28,7 @@ from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.cron import CronTrigger
 from loguru import logger
 
-from ezbak.constants import DEFAULT_DATE_FORMAT, Action, RestoreOutcome
+from ezbak.constants import DEFAULT_DATE_FORMAT, UTC_SUFFIX, Action, RestoreOutcome
 from ezbak.container import (
     _log_skipped_run,
     _ping_healthcheck,
@@ -255,7 +255,7 @@ def test_entrypoint_create_backup(container_env, filesystem):
     entrypoint()
 
     # Then each storage path holds the archive
-    filename = f"test-{frozen_time_str}.tgz"
+    filename = f"test-{frozen_time_str}{UTC_SUFFIX}.tgz"
     assert (dest1 / filename).exists()
     assert (dest2 / filename).exists()
 

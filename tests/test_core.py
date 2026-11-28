@@ -5,11 +5,13 @@ import sqlite3
 import tarfile
 from collections.abc import Callable
 from contextlib import closing
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
+import time_machine
 from loguru import logger
 from pydantic import ValidationError
 from pytest_mock import MockerFixture
@@ -221,6 +223,55 @@ def test_index_raises_for_an_unknown_timezone(tmp_path):
         app.list_backups()
 
 
+def test_create_with_an_unknown_timezone_writes_nothing(filesystem):
+    """Verify a misconfigured tz fails before an archive lands in empty storage."""
+    # Given empty storage and a timezone name that does not exist
+    src, dest1, _ = filesystem
+    app = ezbak(name="test", source_paths=[src], storage_paths=[dest1], tz="Not/AZone")
+
+    # When creating a backup
+    # Then the timezone error surfaces and storage stays empty
+    with pytest.raises(TimeZoneNotFoundError):
+        app.create_backup()
+    assert list(dest1.iterdir()) == []
+
+
+def test_latest_backup_follows_creation_order_across_fall_back(filesystem):
+    """Verify the newest backup is the last one created, even when the clock falls back."""
+    # Given a backup at 01:30 EDT and another 40 minutes later at 01:10 EST
+    src, dest1, _ = filesystem
+    app = ezbak(name="test", source_paths=[src], storage_paths=[dest1], tz="America/New_York")
+    with time_machine.travel(datetime(2026, 11, 1, 5, 30, tzinfo=UTC), tick=False):
+        app.create_backup()
+    with time_machine.travel(datetime(2026, 11, 1, 6, 10, tzinfo=UTC), tick=False):
+        second = app.create_backup()
+
+    # When finding the newest backup
+    latest = app.get_latest_backup()
+
+    # Then it is the second backup created
+    assert latest is not None
+    assert latest.name == second[0].name
+
+
+def test_latest_backup_compares_legacy_and_utc_names_as_instants(tmp_path):
+    """Verify a legacy local-time name and a UTC name order by the moment each was made."""
+    # Given a legacy name at 01:30 EDT (05:30 UTC) and a UTC name at 06:00 UTC (01:00 EST)
+    seed_backups(tmp_path, ["test-20261101T013000.tgz", "test-20261101T060000Z.tgz"])
+    app = ezbak(
+        name="test", source_paths=[tmp_path], storage_paths=[tmp_path], tz="America/New_York"
+    )
+
+    # When listing backups and finding the newest
+    listed = [backup.name for backup in app.list_backups()]
+    latest = app.get_latest_backup()
+
+    # Then the UTC name is newest, though its wall-clock digits are earlier
+    assert listed == ["test-20261101T013000.tgz", "test-20261101T060000Z.tgz"]
+    assert latest is not None
+    assert latest.name == "test-20261101T060000Z.tgz"
+
+
 def test_backends_local_only_from_storage_paths(filesystem):
     """Verify only a local backend is built when only storage_paths are set."""
     # Given a config with local destinations and no bucket
@@ -271,6 +322,11 @@ def test_name_with_a_control_character_is_rejected(filesystem, name):
         (["20250630T235900", "20250701T000100"], "202506", "test-20250630T235900.tgz"),
         (["20250102T095959", "20250102T100000"], "20250102T09", "test-20250102T095959.tgz"),
         (["20250102T093059", "20250102T093100"], "20250102T0930", "test-20250102T093059.tgz"),
+        (
+            ["20250102T090000Z", "20250102T090001Z"],
+            "20250102T090000Z",
+            "test-20250102T090000Z.tgz",
+        ),
     ],
     ids=[
         "day-picks-newest-older",
@@ -280,6 +336,7 @@ def test_name_with_a_control_character_is_rejected(filesystem, name):
         "month-boundary",
         "hour-boundary",
         "minute-boundary",
+        "utc-exact-second",
     ],
 )
 def test_get_backup_as_of_selects_newest_at_or_before(tmp_path, timestamps, as_of, expected):

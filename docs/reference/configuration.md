@@ -101,8 +101,8 @@ regular expressions, see
 
 `use_checksums` is the master switch for the `.sha256` checksum file. With the
 option enabled, ezbak writes a checksum file next to each new backup archive, for
-example `my-documents-20241215T143022.tgz.sha256` alongside
-`my-documents-20241215T143022.tgz`. It then verifies an archive against its
+example `my-documents-20241215T143022Z.tgz.sha256` alongside
+`my-documents-20241215T143022Z.tgz`. It then verifies an archive against its
 checksum file on restore. The checksum file uses the same text format as
 `sha256sum`, so `sha256sum -c` verifies it too. Set `use_checksums` to `false`,
 and ezbak writes no new checksum files and skips verification on restore. It then
@@ -184,9 +184,10 @@ you have to set both together. See [Restore backups](../guides/restore.md).
 | system timezone | `TZ` | container only | `Etc/UTC` |
 
 `cron` turns the container into a scheduled service. `tz` sets the timezone for
-backup timestamps. When `tz` is unset, ezbak uses the system timezone, which the
-`TZ` environment variable controls inside a container. `TZ` is a standard system
-variable, not an `EZBAK_` option, so it has no library field and no CLI flag. See
+the retention calendar and for restore dates. Backup names always use UTC. When
+`tz` is unset, ezbak uses the system timezone, which the `TZ` environment
+variable controls inside a container. `TZ` is a standard system variable, not an
+`EZBAK_` option, so it has no library field and no CLI flag. See
 [TZ and EZBAK_TZ](environment-variables.md#tz-and-ezbak_tz).
 
 ## Logging

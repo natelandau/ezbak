@@ -11,7 +11,7 @@ import time_machine
 
 from ezbak import ezbak
 from ezbak.checksums import MAX_SIDECAR_BYTES, sidecar_name
-from ezbak.constants import DEFAULT_DATE_FORMAT
+from ezbak.constants import DEFAULT_DATE_FORMAT, UTC_SUFFIX
 from ezbak.exceptions import RestoreFailedError, StorageWriteError
 from ezbak.naming import build_backup_name
 from ezbak.storage import local as local_module
@@ -188,7 +188,7 @@ def test_sidecar_write_replaces_planted_symlink(filesystem, tmp_path):
     src_dir, dest1, _ = filesystem
     victim = _victim(tmp_path)
     archive_name = build_backup_name(
-        name="test", timestamp=FROZEN_TIME.strftime(DEFAULT_DATE_FORMAT)
+        name="test", timestamp=FROZEN_TIME.strftime(DEFAULT_DATE_FORMAT) + UTC_SUFFIX
     )
     sidecar = dest1 / sidecar_name(archive_name)
     sidecar.symlink_to(victim)

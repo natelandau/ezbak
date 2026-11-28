@@ -58,7 +58,6 @@ class StorageBackend(ABC):
         """
         return StorageLocation(
             name=self._set_name,
-            tz=self.settings.tz,
             storage_path=storage_path,
             storage_type=self.storage_type,
             backups=sorted(backups, key=lambda x: x.zoned_datetime),
@@ -84,7 +83,7 @@ class StorageBackend(ABC):
                 continue
             parsed = parse_backup_filename(name)
             if parsed is None:
-                expected = build_backup_name(name="{name}", timestamp="YYYYMMDDTHHMMSS")
+                expected = build_backup_name(name="{name}", timestamp="YYYYMMDDTHHMMSSZ")
                 logger.warning(
                     f"Skipping '{escape_control_chars(name)}': not a backup filename, expected '{expected}' "
                     "with a real date and time"
