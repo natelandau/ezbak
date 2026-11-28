@@ -47,7 +47,7 @@ from ezbak.filters import (
     validate_storage_paths,
 )
 from ezbak.logging import instantiate_logger, log_validation_errors
-from ezbak.naming import new_staging_filename
+from ezbak.naming import backup_name_prefix, new_staging_filename
 from ezbak.no_follow import open_regular_file
 from ezbak.sources import (
     SourceHandle,
@@ -618,6 +618,9 @@ class EZBak:
         container is the life of the job. A destination that failed here is dropped from
         `self.backends` and recorded instead, so create_backup fails loudly for it and a
         restore refuses to run.
+
+        Raises:
+            ConfigurationError: If S3 storage is configured but no backup name is set.
         """
         self._failed_storage_locations = []
         self.backends: list[StorageBackend] = []
@@ -640,6 +643,9 @@ class EZBak:
             # over the network at construction, a round trip a healthy backend must not
             # repeat on every index pass.
             if self.aws_service is None:
+                if not self.settings.name:
+                    msg = "An S3 storage location needs a backup name, got none"
+                    raise ConfigurationError(msg)
                 try:
                     self.aws_service = AWSService(
                         aws_access_key=self.settings.aws_access_key,
@@ -648,6 +654,7 @@ class EZBak:
                         bucket_path=self.settings.aws_s3_bucket_prefix,
                         region=self.settings.aws_region,
                         endpoint_url=self.settings.aws_s3_endpoint_url,
+                        list_prefix=backup_name_prefix(self.settings.name),
                     )
                 except StorageInitError:
                     # AWSService already logged the failure at the raise site; just record

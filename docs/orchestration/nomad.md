@@ -165,17 +165,26 @@ backups reachable from any host the job lands on.
 
 !!! tip "Keep credentials out of the jobspec"
 
-    The example holds a bucket name inline for clarity. In practice, read
-    `EZBAK_AWS_ACCESS_KEY` and `EZBAK_AWS_SECRET_KEY` from the Vault integration
-    of Nomad, or from a secrets store, not from a committed jobspec.
+    Give credentials to the three ezbak tasks only, with the [per-set
+    policy](../guides/s3.md#iam-permissions). Use [Nomad workload identity with
+    AWS](https://developer.hashicorp.com/nomad/docs/secure/workload-identity/aws-oidc-provider)
+    to give each ezbak task its own role:
 
-    On a Nomad client that runs on EC2, an instance profile removes the key pair
-    entirely. Attach an IAM role to the instance, then delete
-    `EZBAK_AWS_ACCESS_KEY` and `EZBAK_AWS_SECRET_KEY` from the `env` of every
-    task. ezbak then authenticates as that role. The role needs `s3:ListBucket`
-    on the bucket, plus `s3:GetObject`, `s3:PutObject`, and `s3:DeleteObject` on
-    its contents. See [Instance roles and ambient
-    credentials](../guides/s3.md#instance-roles-and-ambient-credentials).
+    ```hcl
+    identity {
+      name = "aws"
+      aud  = ["aws"]
+      file = true
+    }
+    env {
+      AWS_ROLE_ARN                = "arn:aws:iam::123456789012:role/my-service-ezbak"
+      AWS_WEB_IDENTITY_TOKEN_FILE = "${NOMAD_SECRETS_DIR}/nomad_aws.jwt"
+    }
+    ```
+
+    Avoid an EC2 instance profile on a shared client. A Docker task reaches it
+    only with an IMDSv2 hop limit of 2, and that limit gives the role to every
+    container on the client, the service and other jobs included.
 
 ## Forcing an on-demand backup
 

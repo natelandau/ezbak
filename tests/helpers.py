@@ -12,6 +12,7 @@ from collections.abc import Iterable
 from contextlib import closing
 from pathlib import Path
 
+import boto3
 import pytest
 from botocore.exceptions import ClientError
 
@@ -130,6 +131,19 @@ def s3_backend(app: EZBak) -> S3Backend:
     backend = app.backends[0]
     assert isinstance(backend, S3Backend), f"Expected an S3Backend, got {type(backend).__name__}"
     return backend
+
+
+def bucket_keys(bucket: str) -> set[str]:
+    """List every object key in a moto bucket.
+
+    Args:
+        bucket (str): The moto bucket to list.
+
+    Returns:
+        set[str]: The bucket's object keys.
+    """
+    contents = boto3.client("s3", region_name="us-east-1").list_objects_v2(Bucket=bucket)
+    return {obj["Key"] for obj in contents.get("Contents", [])}
 
 
 def access_denied(operation: str) -> ClientError:

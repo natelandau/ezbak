@@ -29,10 +29,11 @@ def is_missing_object_error(error: ClientError) -> bool:
 class AWSService:
     """Manage file operations on Amazon S3 buckets with a reachability check at init."""
 
-    def __init__(
+    def __init__(  # ruff:ignore[too-many-arguments]
         self,
         *,
         bucket_name: str,
+        list_prefix: str,
         aws_access_key: str | None = None,
         aws_secret_key: str | None = None,
         bucket_path: str | None = None,
@@ -46,8 +47,14 @@ class AWSService:
         EKS IRSA, an ECS task role, `AWS_*` variables, and `~/.aws/credentials`. Use this
         class when you need file operations on a specific S3 bucket.
 
+        Pass the backup set's name prefix as `list_prefix` so the reachability check lists
+        only keys the set owns, which a per-set IAM policy that grants `s3:ListBucket`
+        only on that prefix allows.
+
         Args:
             bucket_name (str): The target S3 bucket.
+            list_prefix (str): Name prefix, relative to bucket_path, that the reachability
+                check lists.
             aws_access_key (str | None): The AWS access key ID. None defers to boto3's
                 credential chain. Defaults to None.
             aws_secret_key (str | None): The AWS secret access key. None defers to boto3's
@@ -107,18 +114,17 @@ class AWSService:
                 region_name=region,
             )
             resolved = session.get_credentials()
-            logger.debug(
-                f"AWSService: S3 credentials resolved via '{resolved.method if resolved else 'none'}'"
-            )
+            logger.info(f"S3 credentials resolved via '{resolved.method if resolved else 'none'}'")
             self.s3 = session.client(
                 "s3",
                 endpoint_url=endpoint_url,
                 config=Config(retries={"max_attempts": 10, "mode": "standard"}),
             )
-            # HeadBucket is authorized by s3:ListBucket, which every ezbak operation already
-            # requires. GetBucketLocation is a separate action that scoped instance-role
-            # policies routinely omit, and AWS no longer recommends it for this purpose.
-            self.s3.head_bucket(Bucket=self.bucket)
+            # A prefixed listing, unlike HeadBucket, carries s3:prefix, so a policy that
+            # grants s3:ListBucket only on this set's keys still authorizes the check.
+            self.s3.list_objects_v2(
+                Bucket=self.bucket, Prefix=self.build_full_key(list_prefix), MaxKeys=1
+            )
         except (BotoCoreError, ClientError, ValueError) as e:
             msg = f"Cannot access S3 bucket '{self.bucket}': {e}"
             logger.error(msg)

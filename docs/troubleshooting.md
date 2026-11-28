@@ -45,16 +45,17 @@ or credential fails the run.
 
 ### S3 authentication fails on EC2 or in Kubernetes
 
-- Run with `EZBAK_LOG_LEVEL=debug` and look for `S3 credentials resolved via
-  '...'`. A provider of `none` means nothing resolved at all.
+- Look in the startup log for `S3 credentials resolved via '...'`. A provider of
+  `none` means nothing resolved at all.
 - Set both `EZBAK_AWS_ACCESS_KEY` and `EZBAK_AWS_SECRET_KEY`, or neither. A
   half-set pair fails at startup and names the missing option.
 - On Docker with bridge networking, the instance metadata service is unreachable
   by default. The IMDSv2 hop limit of 1 stops the request of the container from
   reaching `169.254.169.254`. Raise `--http-put-response-hop-limit` on the
   instance to 2, or use host networking.
-- The role needs `s3:ListBucket` on the bucket. ezbak calls `HeadBucket`, which
-  that permission covers.
+- If the policy limits `s3:ListBucket` with an `s3:prefix` condition, the
+  pattern must match `PREFIX/NAME-*` exactly. See [IAM
+  permissions](guides/s3.md#iam-permissions).
 - ezbak retries a storage location that it cannot reach at startup, on every later
   run. A cron sidecar therefore recovers on its next scheduled backup, once the
   role attaches or the network comes up. You do not have to restart the
