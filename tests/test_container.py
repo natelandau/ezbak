@@ -539,8 +539,8 @@ def test_ping_healthcheck_swallows_errors(mocker):
 
 @pytest.mark.parametrize(
     ("run_error", "failed"),
-    [(None, False), (BackupFailedError(["dest1"]), True)],
-    ids=["success", "failure"],
+    [(None, False), (BackupFailedError(["dest1"]), True), (RuntimeError("bug"), True)],
+    ids=["success", "failure", "unexpected-error"],
 )
 def test_run_scheduled_pings_the_outcome(make_app, mocker, run_error, failed):
     """Verify a scheduled run pings the healthcheck with whether the run failed."""

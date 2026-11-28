@@ -162,6 +162,12 @@ def _run_and_report(
         logger.error(e)
         _ping_healthcheck(config.healthcheck_url, failed=True)
         return True
+    # A bug is still a failed run: without this, the error reaches APScheduler's stdlib
+    # logging, which loguru never sees, and the monitor is never told the run failed.
+    except Exception:  # ruff:ignore[blind-except]
+        logger.exception("Run failed with an unexpected error")
+        _ping_healthcheck(config.healthcheck_url, failed=True)
+        return True
 
     _ping_healthcheck(config.healthcheck_url, failed=False)
     return False

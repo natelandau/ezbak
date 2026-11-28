@@ -14,11 +14,13 @@ from pydantic import ValidationError
 from pytest_mock import MockerFixture
 from whenever import TimeZoneNotFoundError
 
+from ezbak.backup import Backup
 from ezbak.checksums import sidecar_name
 from ezbak.config import BackupConfig
 from ezbak.constants import RestoreOutcome, StorageType
 from ezbak.core import EZBak, _FsyncTarFile, ezbak
 from ezbak.exceptions import BackupFailedError, ConfigurationError
+from ezbak.storage.local import LocalBackend
 from tests.helpers import (
     SEEDED_MARKER,
     make_db,
@@ -489,6 +491,67 @@ def test_create_backup_removes_staged_sqlite_snapshots(data_tree, make_sqlite_ap
 
     # Then no snapshot staging directory is left behind
     assert not list(app.tmp_dir.glob("sqlite-*"))
+
+
+def _fail_mid_walk(self: EZBak, tar: tarfile.TarFile, *_: Any, **__: Any) -> None:  # ruff:ignore[any-type]
+    tar.addfile(tarfile.TarInfo("partial.txt"))
+    msg = "file vanished mid-walk"
+    raise OSError(msg)
+
+
+def _fail_storage_write(*_: Any, **__: Any) -> None:  # ruff:ignore[any-type]
+    msg = "unexpected storage error"
+    raise RuntimeError(msg)
+
+
+@pytest.mark.parametrize(
+    ("patched", "replacement", "expected_error"),
+    [
+        ("_archive_source", _fail_mid_walk, BackupFailedError),
+        ("_write_to_backends", _fail_storage_write, RuntimeError),
+    ],
+    ids=["archive-write-fails", "storage-write-raises"],
+)
+def test_failed_backup_leaves_no_staged_archive(
+    filesystem, mocker: MockerFixture, patched, replacement, expected_error
+):
+    """Verify a failed run does not leave its archive in temp for the life of the process."""
+    # Given an app whose run fails after the staged archive has been created
+    src, dest1, _ = filesystem
+    app = ezbak(name="test", source_paths=[src], storage_paths=[dest1])
+    mocker.patch.object(EZBak, patched, replacement)
+
+    # When creating a backup
+    with pytest.raises(expected_error):
+        app.create_backup()
+
+    # Then temp holds nothing from the run
+    assert list(app.tmp_dir.iterdir()) == []
+
+
+def test_backup_written_before_an_unexpected_storage_error_is_listed(
+    filesystem, mocker: MockerFixture
+):
+    """Verify a backup that landed before a run raised is not hidden by a stale index."""
+    # Given two storage locations where the second write raises an unexpected error
+    src, dest1, dest2 = filesystem
+    app = ezbak(name="test", source_paths=[src], storage_paths=[dest1, dest2])
+    original_write = LocalBackend.write
+
+    def _write_then_fail(self: LocalBackend, **kwargs: Any) -> Backup:  # ruff:ignore[any-type]
+        if kwargs["storage_location"].storage_path == dest2:
+            msg = "unexpected storage error"
+            raise RuntimeError(msg)
+        return original_write(self, **kwargs)
+
+    mocker.patch.object(LocalBackend, "write", _write_then_fail)
+
+    # When the backup run raises partway through writing
+    with pytest.raises(RuntimeError):
+        app.create_backup()
+
+    # Then the backup written to the first location is listed
+    assert [backup.path for backup in app.list_backups()] == list(dest1.glob("*.tgz"))
 
 
 def test_create_backup_places_a_snapshot_without_stripping(data_tree, make_sqlite_app, restore_dir):
