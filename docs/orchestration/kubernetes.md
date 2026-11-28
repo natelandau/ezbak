@@ -149,12 +149,19 @@ stringData:
         eks.amazonaws.com/role-arn: arn:aws:iam::123456789012:role/my-service-ezbak
     ```
 
-    Reference it from the pod spec with `serviceAccountName: ezbak`. Then delete
-    `EZBAK_AWS_ACCESS_KEY` and `EZBAK_AWS_SECRET_KEY` from the `env` of every
-    task, and delete the whole `envFrom` block that reads the `ezbak-aws` Secret.
-    The role needs `s3:ListBucket` on the bucket, plus `s3:GetObject`,
-    `s3:PutObject`, and `s3:DeleteObject` on its contents. See [Instance roles
-    and ambient credentials](../guides/s3.md#instance-roles-and-ambient-credentials).
+    Reference it from the pod spec with `serviceAccountName: ezbak`, and delete
+    the `envFrom` blocks that read the `ezbak-aws` Secret. Give the role the
+    [per-set policy](../guides/s3.md#iam-permissions).
+
+    EKS gives the role to every container in the pod, the application included.
+    To keep it out of the application container, annotate the pod template:
+
+    ```yaml
+    template:
+      metadata:
+        annotations:
+          eks.amazonaws.com/skip-containers: "my-service"
+    ```
 
 ## How the pieces fit together
 

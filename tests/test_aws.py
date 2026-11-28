@@ -26,19 +26,16 @@ from ezbak.exceptions import (
     StorageWriteError,
 )
 from ezbak.storage.aws import AWSService
-from tests.helpers import SEEDED_MARKER, access_denied, relative_tree, s3_backend, seed_backups
+from tests.helpers import (
+    SEEDED_MARKER,
+    access_denied,
+    bucket_keys,
+    relative_tree,
+    s3_backend,
+    seed_backups,
+)
 
 UTC = ZoneInfo("UTC")
-
-
-def _bucket_keys(bucket: str) -> set[str]:
-    """List every object key in a moto bucket.
-
-    Returns:
-        set[str]: The bucket's object keys.
-    """
-    contents = boto3.client("s3", region_name="us-east-1").list_objects_v2(Bucket=bucket)
-    return {obj["Key"] for obj in contents.get("Contents", [])}
 
 
 def test_s3_restore_invalid_tarball_raises(
@@ -68,7 +65,7 @@ def test_delete_objects_returns_only_confirmed_keys(
         "Deleted": [{"Key": "test-20240609T000000.tgz"}],
         "Errors": [{"Key": "test-20240610T000000.tgz", "Code": "404", "Message": "Not Found"}],
     }
-    aws_service = AWSService(bucket_name="test-bucket")
+    aws_service = AWSService(bucket_name="test-bucket", list_prefix="test-")
 
     # When deleting both keys
     deleted = aws_service.delete_objects(["test-20240609T000000.tgz", "test-20240610T000000.tgz"])
@@ -109,13 +106,13 @@ def test_aws_service_no_resolvable_credentials() -> None:
 
     # When constructing the service, then it degrades to a StorageInitError
     with pytest.raises(StorageInitError, match="Cannot access S3 bucket"):
-        AWSService(bucket_name="test-bucket")
+        AWSService(bucket_name="test-bucket", list_prefix="test-")
 
 
 @pytest.mark.parametrize(
     "error",
     [
-        pytest.param(access_denied("HeadBucket"), id="access-denied"),
+        pytest.param(access_denied("ListObjectsV2"), id="access-denied"),
         pytest.param(
             EndpointConnectionError(endpoint_url="https://s3.amazonaws.com"), id="network"
         ),
@@ -127,11 +124,11 @@ def test_aws_service_unreachable_bucket_raises_storage_init_error(
     """Verify a bucket lookup failure at init becomes a StorageInitError, not a raw crash."""
     # Given an S3 client whose bucket lookup fails
     _, session = patched_boto3_session
-    session.client.return_value.head_bucket.side_effect = error
+    session.client.return_value.list_objects_v2.side_effect = error
 
     # When constructing the service, then a StorageInitError is raised
     with pytest.raises(StorageInitError, match="Cannot access S3 bucket"):
-        AWSService(bucket_name="test-bucket")
+        AWSService(bucket_name="test-bucket", list_prefix="test-")
 
 
 @pytest.mark.parametrize(
@@ -230,7 +227,7 @@ def test_s3_delete_removes_archive_and_sidecar(
     assert s3_backend(app).delete(backup) is True
 
     # Then the bucket is empty
-    assert _bucket_keys(s3_bucket) == set()
+    assert bucket_keys(s3_bucket) == set()
 
 
 def test_s3_delete_client_error_raises_storage_delete_error(
@@ -286,7 +283,7 @@ def test_prune_backups_tolerates_s3_delete_failure(
     assert app.prune_backups() == []
 
     # Then both archives remain in the bucket
-    assert {key for key in _bucket_keys(s3_bucket) if key.endswith(".tgz")} == {
+    assert {key for key in bucket_keys(s3_bucket) if key.endswith(".tgz")} == {
         "test-20250101T000000.tgz",
         "test-20250102T000000.tgz",
     }
@@ -347,7 +344,7 @@ def test_s3_prefix_round_trip_scopes_list_restore_and_prune(
     make_s3_app(aws_s3_bucket_prefix="team/", keep_last=1).prune_backups()
 
     # Then only the newest prefixed archive, its sidecar, and the root decoy remain
-    assert _bucket_keys(s3_bucket) == {
+    assert bucket_keys(s3_bucket) == {
         "team/test-20250103T000000.tgz",
         "team/test-20250103T000000.tgz.sha256",
         "test-20200101T000000.tgz",
@@ -421,7 +418,7 @@ def test_s3_sets_sharing_a_bucket_never_touch_each_other(
     # When pruning to one backup, then only the set's older archive and its sidecar go
     app.prune_backups()
     kept = [own[-1], *other]
-    assert _bucket_keys(s3_bucket) == {
+    assert bucket_keys(s3_bucket) == {
         _full_key(bucket_prefix=bucket_prefix, name=object_name)
         for name in kept
         for object_name in (name, sidecar_name(name))
@@ -451,7 +448,7 @@ def test_s3_index_skips_keys_nested_below_the_set_name(
     boto3.client("s3", region_name="us-east-1").put_object(
         Bucket=s3_bucket, Key=nested_key, Body=b"foreign"
     )
-    keys_before = _bucket_keys(s3_bucket)
+    keys_before = bucket_keys(s3_bucket)
     app = make_s3_app(name="app", aws_s3_bucket_prefix=bucket_prefix, keep_last=1)
 
     # When listing, then only the set's backup appears
@@ -459,7 +456,7 @@ def test_s3_index_skips_keys_nested_below_the_set_name(
 
     # When pruning to one backup, then nothing is deleted
     app.prune_backups()
-    assert _bucket_keys(s3_bucket) == keys_before
+    assert bucket_keys(s3_bucket) == keys_before
 
 
 def test_s3_restore_proceeds_when_sidecar_read_fails(

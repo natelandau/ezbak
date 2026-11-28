@@ -86,6 +86,20 @@ def new_staging_filename() -> str:
     return f"{new_uid(bits=24)}.{BACKUP_EXTENSION}"
 
 
+def backup_name_prefix(name: str) -> str:
+    """Return the prefix every backup and sidecar name of a set starts with.
+
+    Use to list or authorize one set's objects without matching another set's.
+
+    Args:
+        name (str): The backup set name.
+
+    Returns:
+        str: "{name}-".
+    """
+    return f"{name}-"
+
+
 def build_backup_name(*, name: str, timestamp: str) -> str:
     """Compose a backup filename from its parts.
 
@@ -99,7 +113,7 @@ def build_backup_name(*, name: str, timestamp: str) -> str:
     Returns:
         str: "{name}-{timestamp}.{ext}".
     """
-    return f"{name}-{timestamp}.{BACKUP_EXTENSION}"
+    return f"{backup_name_prefix(name)}{timestamp}.{BACKUP_EXTENSION}"
 
 
 def add_uid_suffix(name: str) -> str:

@@ -20,6 +20,7 @@ from ezbak.constants import (
 )
 from ezbak.exceptions import ConfigurationError, StorageDeleteError, StorageWriteError
 from ezbak.filters import validate_storage_paths
+from ezbak.naming import backup_name_prefix
 from ezbak.no_follow import open_regular_file
 from ezbak.storage.base import StorageBackend
 
@@ -205,7 +206,9 @@ class LocalBackend(StorageBackend):
             # set. A plain glob, not a filter that follows links, so every symlink at a backup
             # name, dangling or not, reaches the warning in `_is_regular_file`.
             found_files = list(
-                storage_path.glob(f"{glob.escape(self._set_name)}-*.{BACKUP_EXTENSION}")
+                storage_path.glob(
+                    f"{glob.escape(backup_name_prefix(self._set_name))}*.{BACKUP_EXTENSION}"
+                )
             )
             files_by_name = {f"{name_prefix}{f.name}": f for f in found_files}
             found_files = [

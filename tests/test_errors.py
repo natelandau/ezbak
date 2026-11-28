@@ -534,7 +534,7 @@ def test_unusable_destination_is_rebuilt_after_it_recovers(
     """Verify a destination that could not be constructed is retried on a later pass."""
     # Given: a bucket unreachable for the first two attempts, as a container starting
     # before its network or instance role is ready would see
-    recovered = AWSService(bucket_name=s3_bucket)
+    recovered = AWSService(bucket_name=s3_bucket, list_prefix="test-")
     mocker.patch(
         "ezbak.core.AWSService",
         side_effect=[StorageInitError("unreachable"), StorageInitError("unreachable"), recovered],

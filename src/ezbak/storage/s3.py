@@ -11,7 +11,7 @@ from ezbak.checksums import sidecar_name
 from ezbak.config import BackupConfig
 from ezbak.constants import StorageType
 from ezbak.exceptions import StorageDeleteError, StorageReadError, StorageWriteError
-from ezbak.naming import new_staging_filename
+from ezbak.naming import backup_name_prefix, new_staging_filename
 from ezbak.storage.aws import AWSService, is_missing_object_error
 from ezbak.storage.base import StorageBackend
 
@@ -55,7 +55,7 @@ class S3Backend(StorageBackend):
         # The listing prefix only narrows the scan; `_backup_names` decides which keys
         # belong to the set.
         try:
-            found_names = self.aws_service.list_objects(prefix=f"{self._set_name}-")
+            found_names = self.aws_service.list_objects(prefix=backup_name_prefix(self._set_name))
         except _S3_ERRORS as e:
             # The caller logs the failure with its own destination context, so logging
             # here would print the same text twice.
