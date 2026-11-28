@@ -9,6 +9,7 @@ from botocore.exceptions import BotoCoreError, ClientError
 from loguru import logger
 
 from ezbak.exceptions import StorageInitError
+from ezbak.logging import escape_control_chars
 
 
 def is_missing_object_error(error: ClientError) -> bool:
@@ -174,10 +175,10 @@ class AWSService:
         """
         full_key = self.build_full_key(key)
 
-        logger.trace(f"S3: Attempting to delete {full_key}")
+        logger.trace(f"S3: Attempting to delete {escape_control_chars(full_key)}")
         self.s3.delete_object(Bucket=self.bucket, Key=full_key)
 
-        logger.trace(f"S3: Deleted {key}")
+        logger.trace(f"S3: Deleted {escape_control_chars(key)}")
         return True
 
     def delete_objects(self, keys: list[str]) -> list[str]:
@@ -217,14 +218,14 @@ class AWSService:
         # Log successful deletions
         response_deleted_objects = response.get("Deleted", [])
         for obj in response_deleted_objects:
-            logger.trace(f"S3: Deleted {obj['Key']}")
+            logger.trace(f"S3: Deleted {escape_control_chars(obj['Key'])}")
 
         # Handle any errors that occurred during deletion
         errors = response.get("Errors", [])
         if errors:
             for error in errors:
                 logger.error(
-                    f"S3: Failed to delete '{error['Key']}': {error['Code']} - {error['Message']}"
+                    f"S3: Failed to delete '{escape_control_chars(error['Key'])}': {error['Code']} - {error['Message']}"
                 )
 
         logger.trace(f"S3: Successfully deleted {len(response_deleted_objects)} objects")
@@ -244,11 +245,13 @@ class AWSService:
             Path: The destination path where the object was saved. Botocore errors from the download propagate to the caller.
         """
         full_key = self.build_full_key(key)
-        logger.trace(f"S3: Attempting to download '{full_key}' to '{destination}'")
+        logger.trace(
+            f"S3: Attempting to download '{escape_control_chars(full_key)}' to '{destination}'"
+        )
 
         self.s3.download_file(Bucket=self.bucket, Key=full_key, Filename=str(destination))
 
-        logger.trace(f"S3: Downloaded '{full_key}' to '{destination}'")
+        logger.trace(f"S3: Downloaded '{escape_control_chars(full_key)}' to '{destination}'")
         return destination
 
     def get_object_content(self, key: str, *, max_bytes: int) -> bytes:
@@ -268,12 +271,12 @@ class AWSService:
                 the read propagate to the caller.
         """
         full_key = self.build_full_key(key)
-        logger.trace(f"S3: Attempting to read '{full_key}'")
+        logger.trace(f"S3: Attempting to read '{escape_control_chars(full_key)}'")
         response = self.s3.get_object(Bucket=self.bucket, Key=full_key)
         # Closing drops the rest of an oversized body instead of leaving it on the connection.
         with closing(response["Body"]) as body:
             content = body.read(max_bytes)
-        logger.trace(f"S3: Read '{full_key}' ({len(content)} bytes)")
+        logger.trace(f"S3: Read '{escape_control_chars(full_key)}' ({len(content)} bytes)")
         return content
 
     def list_objects(self, prefix: str = "") -> list[str]:

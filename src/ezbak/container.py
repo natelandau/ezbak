@@ -8,6 +8,7 @@ import urllib.request
 from collections.abc import Callable
 from datetime import datetime
 from types import FrameType
+from urllib.parse import urlsplit, urlunsplit
 
 from apscheduler.events import (
     EVENT_JOB_MAX_INSTANCES,
@@ -85,7 +86,12 @@ def _ping_healthcheck(url: str | None, *, failed: bool) -> None:
         # Config-supplied URL; a monitoring ping must never fail the backup it reports on.
         with urllib.request.urlopen(ping_url, timeout=10):  # ruff:ignore[suspicious-url-open-usage]
             pass
-    except (OSError, ValueError) as e:
+    except ValueError:
+        # urllib's ValueError messages quote the whole URL, token included
+        logger.warning(
+            f"Healthcheck ping failed: '{_redact_url(ping_url, keep_path=False)}' is not a valid URL"
+        )
+    except OSError as e:
         logger.warning(f"Healthcheck ping failed: {e}")
 
 
@@ -416,12 +422,52 @@ def log_configured_hooks(config: EnvConfig) -> None:
             logger.info(f"{phase} hook configured ({timeout_desc}): {command}")
 
 
+_REDACTED = "**********"
+
+
+def _redact_url(url: str, *, keep_path: bool) -> str:
+    """Return a URL safe to log: userinfo always dropped, path and query masked unless kept.
+
+    Args:
+        url (str): The configured URL.
+        keep_path (bool): Keep the path and query, for a URL whose only secret is its userinfo.
+
+    Returns:
+        str: The URL with its secret parts removed, or a mask alone when the URL has no host
+            to show, so a malformed value can neither crash the caller nor leak.
+    """
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return _REDACTED
+    # Without a scheme, urlsplit puts userinfo and host into the path
+    if not parts.netloc:
+        return _REDACTED
+    host = parts.netloc.rpartition("@")[2]
+    # An unencoded '/', '?' or '#' in a password ends the netloc early: the user and the
+    # start of the password parse as host and port, the rest lands after the netloc
+    try:
+        _ = parts.port
+    except ValueError:
+        return _REDACTED
+    if "@" in parts.path + parts.query + parts.fragment:
+        return _REDACTED
+    if keep_path:
+        return urlunsplit((parts.scheme, host, parts.path, parts.query, ""))
+    return urlunsplit((parts.scheme, host, f"/{_REDACTED}", "", ""))
+
+
 def log_debug_info(app: EZBak) -> None:
-    """Log debug information about the configuration."""
+    """Log the effective configuration at DEBUG, with secrets masked, to diagnose a deployment."""
     for key, value in sorted(app.settings.model_dump().items()):
         if not key.startswith("_") and value is not None:
             if key.endswith("_key"):
-                logger.debug(f"env: {key}: **********")
+                logger.debug(f"env: {key}: {_REDACTED}")
+            elif key == "healthcheck_url":
+                # Healthchecks-style ping URLs carry their token in the path
+                logger.debug(f"env: {key}: {_redact_url(value, keep_path=False)}")
+            elif key == "aws_s3_endpoint_url":
+                logger.debug(f"env: {key}: {_redact_url(value, keep_path=True)}")
             else:
                 logger.debug(f"env: {key}: {value}")
     retention_policy = app.settings.retention_policy.summary()

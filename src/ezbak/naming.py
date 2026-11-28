@@ -11,6 +11,7 @@ from nclutils.utils import new_uid
 from whenever import PlainDateTime
 
 from ezbak.constants import BACKUP_EXTENSION, DEFAULT_DATE_PATTERN, TIMESTAMP_REGEX
+from ezbak.logging import escape_control_chars
 
 # Labels that releases before plain "{name}-{timestamp}" names put after the timestamp. A fixed
 # list, because it describes archives already in storage, not the current retention periods.
@@ -65,12 +66,14 @@ def parse_backup_filename(name: str) -> BackupFilename | None:
         timestamp = PlainDateTime.parse(raw, pattern=DEFAULT_DATE_PATTERN)
     except ValueError as e:
         logger.debug(
-            f"Timestamp '{raw}' in '{name}' is not a real YYYYMMDDTHHMMSS date and time: {e}"
+            f"Timestamp '{raw}' in '{escape_control_chars(name)}' is not a real YYYYMMDDTHHMMSS date and time: {e}"
         )
         return None
     # whenever reads a leap second (60) as 59, so a round trip catches what parse lets through
     if timestamp.format(DEFAULT_DATE_PATTERN) != raw:
-        logger.debug(f"Timestamp '{raw}' in '{name}' is not a real YYYYMMDDTHHMMSS date and time")
+        logger.debug(
+            f"Timestamp '{raw}' in '{escape_control_chars(name)}' is not a real YYYYMMDDTHHMMSS date and time"
+        )
         return None
     return BackupFilename(set_name=match["set_name"], timestamp=timestamp)
 

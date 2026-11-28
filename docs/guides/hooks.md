@@ -109,11 +109,21 @@ without you repeating them.
 
 !!! warning "Do not put secrets in the command"
 
-    Pass secrets through environment variables that the command reads, so the
-    value never appears in the logged command line. ezbak logs the hook command
-    and its captured output verbatim. A secret written directly into
-    `EZBAK_PRE_BACKUP_HOOK`, or into any other hook variable, appears in the
-    container logs.
+    Reference each secret through an environment variable that the command
+    reads. ezbak logs the hook command text at the default `INFO` level, at boot
+    and on every run. A secret written directly into `EZBAK_PRE_BACKUP_HOOK`, or
+    into any other hook variable, appears in the container logs.
+
+    ```bash
+    # Logged as written, so the log shows "$API_TOKEN" and not its value
+    EZBAK_POST_BACKUP_HOOK='curl -fsS -H "Authorization: Bearer $API_TOKEN" https://example.com/notify'
+    ```
+
+    Use single quotes, so the shell expands the variable when the hook runs.
+    In a Docker Compose file, write `$$API_TOKEN`. Compose replaces
+    `$API_TOKEN` with the value from the host when it reads the file, so the
+    secret goes into the logged command. ezbak also logs the captured output
+    of a hook, so do not print a secret from the hook.
 
 ## Failure semantics
 

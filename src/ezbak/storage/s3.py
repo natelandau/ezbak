@@ -16,6 +16,7 @@ from ezbak.checksums import (
 from ezbak.config import BackupConfig
 from ezbak.constants import StorageType
 from ezbak.exceptions import StorageDeleteError, StorageReadError, StorageWriteError
+from ezbak.logging import escape_control_chars
 from ezbak.naming import backup_name_prefix, new_staging_filename
 from ezbak.storage.aws import AWSService, is_missing_object_error
 from ezbak.storage.base import StorageBackend
@@ -148,7 +149,7 @@ class S3Backend(StorageBackend):
         try:
             self.aws_service.upload_content(content=content, name=sidecar_name(backup.name))
         except (OSError, *_S3_ERRORS) as e:
-            logger.warning(f"Failed to write checksum sidecar for '{backup.name}': {e}")
+            logger.warning(f"Failed to write checksum sidecar for '{backup.logging_name}': {e}")
 
     def delete(self, backup: Backup) -> bool:
         """Delete a single object from the bucket.
@@ -168,10 +169,10 @@ class S3Backend(StorageBackend):
         try:
             self.aws_service.delete_object(key=backup.name)
         except _S3_ERRORS as e:
-            msg = f"S3 delete failed for '{backup.name}': {e}"
+            msg = f"S3 delete failed for '{backup.logging_name}': {e}"
             logger.error(msg)
             raise StorageDeleteError(msg) from e
-        logger.info(f"Deleted from S3: {backup.name}")
+        logger.info(f"Deleted from S3: {backup.logging_name}")
         self._remove_sidecar(backup)
         return True
 
@@ -187,7 +188,7 @@ class S3Backend(StorageBackend):
         try:
             self.aws_service.delete_object(key=sidecar_name(backup.name))
         except _S3_ERRORS as e:
-            logger.warning(f"Failed to delete checksum sidecar for '{backup.name}': {e}")
+            logger.warning(f"Failed to delete checksum sidecar for '{backup.logging_name}': {e}")
 
     def delete_many(self, backups: list[Backup]) -> list[Backup]:
         """Batch-delete objects from the bucket.
@@ -226,7 +227,7 @@ class S3Backend(StorageBackend):
                 for name in confirmed_names:
                     backup = backup_by_name.get(name)
                     if backup is not None:
-                        logger.info(f"Deleted from S3: {backup.name}")
+                        logger.info(f"Deleted from S3: {backup.logging_name}")
                         deleted.append(backup)
         except _S3_ERRORS as e:
             msg = f"S3 batch delete failed: {e}"
@@ -246,8 +247,8 @@ class S3Backend(StorageBackend):
         Raises:
             StorageReadError: If downloading the object fails.
         """
-        logger.info(f"Restoring backup from S3: {backup.name}")
-        logger.trace(f"Downloading backup from S3 to tmp file: {backup.name}")
+        logger.info(f"Restoring backup from S3: {backup.logging_name}")
+        logger.trace(f"Downloading backup from S3 to tmp file: {backup.logging_name}")
         tmp_file = self.tmp_dir / new_staging_filename()
         # Attempt the download directly and treat a missing key as "no backup",
         # rather than paying a HEAD round trip before every GET.
@@ -258,9 +259,9 @@ class S3Backend(StorageBackend):
             # receives the path on this branch, so reclaim it here.
             tmp_file.unlink(missing_ok=True)
             if self._is_absent_object(error=e, name=backup.name):
-                logger.error(f"Backup file does not exist in S3: {backup.name}")
+                logger.error(f"Backup file does not exist in S3: {backup.logging_name}")
                 return None
-            msg = f"S3 download failed for '{backup.name}': {e}"
+            msg = f"S3 download failed for '{backup.logging_name}': {e}"
             logger.error(msg)
             raise StorageReadError(msg) from e
         return tmp_file
@@ -289,7 +290,9 @@ class S3Backend(StorageBackend):
             return name not in self.aws_service.list_objects(prefix=name)
         except _S3_ERRORS as list_error:
             # The caller reports the original read error, which is the one that matters
-            logger.debug(f"Could not list '{name}' to check whether it exists: {list_error}")
+            logger.debug(
+                f"Could not list '{escape_control_chars(name)}' to check whether it exists: {list_error}"
+            )
             return False
 
     def cleanup_restore_artifact(self, path: Path) -> None:  # ruff:ignore[no-self-use]
@@ -330,5 +333,5 @@ class S3Backend(StorageBackend):
             if self._is_absent_object(error=e, name=sidecar):
                 logger.trace(f"No checksum sidecar object '{sidecar}'")
             else:
-                logger.warning(f"Could not read checksum sidecar for '{backup.name}': {e}")
+                logger.warning(f"Could not read checksum sidecar for '{backup.logging_name}': {e}")
             return None

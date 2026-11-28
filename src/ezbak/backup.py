@@ -10,6 +10,7 @@ from ezbak.constants import (
     DEFAULT_DATE_PATTERN,
     StorageType,
 )
+from ezbak.logging import escape_control_chars
 from ezbak.naming import add_uid_suffix, build_backup_name, parse_backup_filename
 
 
@@ -38,7 +39,7 @@ class Backup:
 
         parsed = parse_backup_filename(name)
         if parsed is None:
-            msg = f"Backup name '{name}' is not '{{name}}-YYYYMMDDTHHMMSS' with a real timestamp"
+            msg = f"Backup name '{escape_control_chars(name)}' is not '{{name}}-YYYYMMDDTHHMMSS' with a real timestamp"
             logger.warning(msg)
             raise ValueError(msg)
         plain_dt = parsed.timestamp
@@ -63,13 +64,19 @@ class Backup:
         self.hour = f"{dt.year}-{dt.month}-{dt.day}-{dt.hour}"
         self.minute = f"{dt.year}-{dt.month}-{dt.day}-{dt.hour}-{dt.minute}"
 
+    @property
+    def logging_name(self) -> str:
+        """The backup name with control characters escaped, so a log line naming it cannot be forged."""
+        return escape_control_chars(self.name)
+
     def __repr__(self) -> str:
         """Return a string representation of the backup."""
-        return f"<Backup: {str(self.storage_path) + '/' if self.storage_path else ''}{self.name} ({self.storage_type.name})>"
+        return f"<Backup: {self}>"
 
     def __str__(self) -> str:
         """Return a string representation of the backup."""
-        return f"{str(self.storage_path) + '/' if self.storage_path else ''}{self.name} ({self.storage_type.name})"
+        location = f"{self.storage_path}/" if self.storage_path else ""
+        return f"{escape_control_chars(location + self.name)} ({self.storage_type.name})"
 
 
 class StorageLocation:

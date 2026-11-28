@@ -22,6 +22,7 @@ from typing import IO, TYPE_CHECKING, cast
 from loguru import logger
 
 from ezbak.exceptions import ConfigurationError
+from ezbak.logging import escape_control_chars
 from ezbak.no_follow import NO_FOLLOW_READ_FLAGS
 
 if TYPE_CHECKING:
@@ -216,7 +217,7 @@ def _add_from_descriptor(
     # Recheck the opened inode: the entry may have been swapped for a special file after the
     # walk listed it, and restore cannot extract one.
     if tarinfo is None or not (tarinfo.isreg() or tarinfo.islnk() or tarinfo.isdir()):
-        logger.warning(f"{SKIPPED_SPECIAL_FILE_WARNING}: {path}")
+        logger.warning(f"{SKIPPED_SPECIAL_FILE_WARNING}: {escape_control_chars(path)}")
         return None
     logger.trace("Add to tar: {}", arcname)
     if tarinfo.isreg():
@@ -294,12 +295,12 @@ def _open_entry(
         int | None: The open descriptor, or None when the entry is not archived.
     """
     if entry.is_symlink():
-        logger.warning(f"Skip backup of symlink: {path}")
+        logger.warning(f"Skip backup of symlink: {escape_control_chars(path)}")
         return None
     # Skip FIFOs, sockets, and device nodes before opening them: opening a device can have
     # side effects, and a restore's "data" extraction filter rejects every special file.
     if not (entry.is_dir(follow_symlinks=False) or entry.is_file(follow_symlinks=False)):
-        logger.warning(f"{SKIPPED_SPECIAL_FILE_WARNING}: {path}")
+        logger.warning(f"{SKIPPED_SPECIAL_FILE_WARNING}: {escape_control_chars(path)}")
         return None
     if entry.is_dir(follow_symlinks=False):
         return os.open(entry.name, _DIR_OPEN_FLAGS, dir_fd=dir_fd)
@@ -323,7 +324,7 @@ def _add_entry(
         )
     except OSError as e:
         if e.errno in _REPLACED_ERRNOS:
-            logger.warning(f"Skip entry replaced during backup: {path}")
+            logger.warning(f"Skip entry replaced during backup: {escape_control_chars(path)}")
             return
         raise
     if fd is None:
@@ -385,4 +386,4 @@ def _delete_entry(*, dir_fd: int, name: str, path: Path) -> None:
     except FileNotFoundError:
         return
     except OSError as e:
-        logger.error(f"Failed to delete source entry {path}: {e}")
+        logger.error(f"Failed to delete source entry {escape_control_chars(path)}: {e}")

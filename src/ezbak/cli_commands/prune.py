@@ -5,6 +5,7 @@ from rich.prompt import Confirm
 
 from ezbak.cli import EZBakCLI, PruneCommand, build_config
 from ezbak.core import EZBak
+from ezbak.logging import escape_control_chars
 
 
 def main(cmd: EZBakCLI) -> None:
@@ -36,7 +37,9 @@ def main(cmd: EZBakCLI) -> None:
     if deleted_files:
         # S3 backups have no local path; fall back to the object name so the output
         # names the key instead of printing "None".
-        print_backups = "\n  - ".join([str(x.path) if x.path else x.name for x in deleted_files])
+        print_backups = "\n  - ".join(
+            [escape_control_chars(x.path or x.name) for x in deleted_files]
+        )
         logger.info(f"{verb} {len(deleted_files)} backups:\n   - {print_backups}")
     else:
         logger.info("No backups would be deleted" if dry_run else "No backups deleted")

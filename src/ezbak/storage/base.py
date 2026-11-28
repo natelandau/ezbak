@@ -11,6 +11,7 @@ from ezbak.checksums import format_sidecar, is_sidecar, parse_sidecar
 from ezbak.config import BackupConfig
 from ezbak.constants import StorageType
 from ezbak.exceptions import ConfigurationError
+from ezbak.logging import escape_control_chars
 from ezbak.naming import build_backup_name, parse_backup_filename
 
 
@@ -85,13 +86,15 @@ class StorageBackend(ABC):
             if parsed is None:
                 expected = build_backup_name(name="{name}", timestamp="YYYYMMDDTHHMMSS")
                 logger.warning(
-                    f"Skipping '{name}': not a backup filename, expected '{expected}' "
+                    f"Skipping '{escape_control_chars(name)}': not a backup filename, expected '{expected}' "
                     "with a real date and time"
                 )
             elif parsed.set_name == self._set_name:
                 backups.append(name)
             else:
-                logger.trace(f"Skipping '{name}': it belongs to backup set '{parsed.set_name}'")
+                logger.trace(
+                    f"Skipping '{escape_control_chars(name)}': it belongs to backup set '{escape_control_chars(parsed.set_name)}'"
+                )
         return backups
 
     def get_checksum(self, backup: Backup) -> str | None:
@@ -124,7 +127,7 @@ class StorageBackend(ABC):
         """
         if checksum is None:
             return
-        logger.trace(f"Writing checksum sidecar for '{backup.name}': {checksum}")
+        logger.trace(f"Writing checksum sidecar for '{backup.logging_name}': {checksum}")
         self._write_sidecar(
             backup=backup,
             content=format_sidecar(digest=checksum, archive_name=backup.name),
