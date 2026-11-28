@@ -38,7 +38,7 @@ ezbak --name my-documents --storage ~/Backups list
 ```
 
 Each line prints the filename of the backup, which includes the full
-`YYYYMMDDTHHMMSS` timestamp. Copy that timestamp into `restore --restore-date` to
+`YYYYMMDDTHHMMSSZ` timestamp. Copy that timestamp into `restore --restore-date` to
 restore that exact backup.
 
 ## Prune old backups

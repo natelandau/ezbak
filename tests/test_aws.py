@@ -288,8 +288,8 @@ def test_prune_backups_tolerates_s3_delete_failure(
 
     # Then both archives remain in the bucket
     assert {key for key in bucket_keys(s3_bucket) if key.endswith(".tgz")} == {
-        "test-20250101T000000.tgz",
-        "test-20250102T000000.tgz",
+        "test-20250101T000000Z.tgz",
+        "test-20250102T000000Z.tgz",
     }
 
 
@@ -335,9 +335,9 @@ def test_s3_prefix_round_trip_scopes_list_restore_and_prune(
 
     # When listing, then only the prefixed backups appear
     assert sorted(backup.name for backup in app.list_backups()) == [
-        "test-20250101T000000.tgz",
-        "test-20250102T000000.tgz",
-        "test-20250103T000000.tgz",
+        "test-20250101T000000Z.tgz",
+        "test-20250102T000000Z.tgz",
+        "test-20250103T000000Z.tgz",
     ]
 
     # When restoring, then the newest prefixed backup restores the source tree
@@ -349,8 +349,8 @@ def test_s3_prefix_round_trip_scopes_list_restore_and_prune(
 
     # Then only the newest prefixed archive, its sidecar, and the root decoy remain
     assert bucket_keys(s3_bucket) == {
-        "team/test-20250103T000000.tgz",
-        "team/test-20250103T000000.tgz.sha256",
+        "team/test-20250103T000000Z.tgz",
+        "team/test-20250103T000000Z.tgz.sha256",
         "test-20200101T000000.tgz",
     }
 

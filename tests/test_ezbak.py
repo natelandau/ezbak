@@ -21,7 +21,7 @@ from loguru import logger
 from ezbak import ezbak
 from ezbak import sources as ezbak_sources
 from ezbak.backup import Backup, StorageLocation
-from ezbak.constants import DEFAULT_DATE_FORMAT, RestoreOutcome
+from ezbak.constants import DEFAULT_DATE_FORMAT, UTC_SUFFIX, RestoreOutcome
 from ezbak.core import (
     INCOMPLETE_RESTORE_MARKER,
     INCOMPLETE_RESTORE_WARNING,
@@ -99,7 +99,7 @@ def test_create_backup(filesystem, tmp_path):
         backup_manager.create_backup()
 
     # Then: the symlink is skipped and the empty directory is kept
-    base_name = f"test-{frozen_time_str}.tgz"
+    base_name = f"test-{frozen_time_str}{UTC_SUFFIX}.tgz"
     with tarfile.open(dest1 / base_name) as tar:
         members = set(tar.getnames())
     assert "src/symlink" not in members
@@ -108,7 +108,7 @@ def test_create_backup(filesystem, tmp_path):
     for dest in [dest1, dest2]:
         # Then: exactly one unlabeled base file plus six uid-suffixed collisions
         assert (dest / base_name).exists()
-        collisions = list(dest.glob(f"test-{frozen_time_str}-*.tgz"))
+        collisions = list(dest.glob(f"test-{frozen_time_str}{UTC_SUFFIX}-*.tgz"))
         assert len(collisions) == 6
         assert len(list(dest.glob("test-*.tgz"))) == 7
 

@@ -61,7 +61,7 @@ class RetentionPolicyManager:
         Args:
             backups: All backups in one storage location.
         """
-        ordered = sorted(backups, key=lambda b: (b.timestamp, b.name), reverse=True)
+        ordered = sorted(backups, key=lambda b: (b.zoned_datetime, b.name), reverse=True)
         keep: set[Backup] = set()
 
         if self.keep_last:

@@ -35,7 +35,7 @@ def main(cmd: EZBakCLI) -> None:
         print_backups = "\n  - ".join(
             [
                 escape_control_chars(path)
-                for path in sorted(x.path for x in local_backups if x.path is not None)
+                for path in (x.path for x in local_backups if x.path is not None)
             ]
         )
         logger.info(f"Found {len(local_backups)} local backups\n  - {print_backups}")

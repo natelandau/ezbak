@@ -271,6 +271,14 @@ class LocalBackend(StorageBackend):
             raise StorageWriteError(msg)
         backup_name = storage_location.generate_new_backup_name()
         backup_path = Path(storage_location.storage_path) / backup_name
+        # Build the Backup first: an unknown tz raises here, before an archive is left behind
+        backup = Backup(
+            storage_type=StorageType.LOCAL,
+            name=backup_path.name,
+            path=backup_path,
+            storage_path=storage_location.storage_path,
+            tz=self.settings.tz,
+        )
         logger.debug(f"Copy tmp backup to local: {backup_path}")
         try:
             copy_with_periodic_fsync(src=tmp_backup, dst=backup_path)
@@ -280,13 +288,6 @@ class LocalBackend(StorageBackend):
             raise StorageWriteError(msg) from e
         logger.info(f"Created: {backup_path}")
 
-        backup = Backup(
-            storage_type=StorageType.LOCAL,
-            name=backup_path.name,
-            path=backup_path,
-            storage_path=storage_location.storage_path,
-            tz=self.settings.tz,
-        )
         self._store_sidecar(backup=backup, checksum=checksum)
         return backup
 

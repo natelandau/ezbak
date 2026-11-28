@@ -270,7 +270,7 @@ class RestoreCommand:
         cappa.Arg(
             long="restore-date",
             short="t",
-            help="Restore the newest backup at or before this time. Formats: YYYY, YYYYMM, YYYYMMDD, YYYYMMDDTHH, YYYYMMDDTHHMM, YYYYMMDDTHHMMSS.",
+            help="Restore the newest backup at or before this time. Formats: YYYY, YYYYMM, YYYYMMDD, YYYYMMDDTHH, YYYYMMDDTHHMM, YYYYMMDDTHHMMSS. Add Z for UTC. Without Z, ezbak uses the configured timezone.",
             group=(3, "Optional"),
         ),
     ] = None

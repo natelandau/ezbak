@@ -36,12 +36,12 @@ def test_create_uploads_archive_and_s3_sidecar(
 
     # Then: The archive and its sidecar are in the bucket, and the sidecar holds a 64-char digest
     assert bucket_keys(s3_bucket) == {
-        "test-20250609T000000.tgz",
-        "test-20250609T000000.tgz.sha256",
+        "test-20250609T000000Z.tgz",
+        "test-20250609T000000Z.tgz.sha256",
     }
     body = (
         boto3.client("s3", region_name="us-east-1")
-        .get_object(Bucket=s3_bucket, Key="test-20250609T000000.tgz.sha256")["Body"]
+        .get_object(Bucket=s3_bucket, Key="test-20250609T000000Z.tgz.sha256")["Body"]
         .read()
         .decode()
     )
@@ -471,8 +471,8 @@ def test_per_set_policy_supports_backup_prune_and_restore(
     # restore succeeded
     assert app.aws_service is not None
     assert sorted(bucket_keys(s3_bucket)) == [
-        "hosts/web01/test-20250610T000000.tgz",
-        "hosts/web01/test-20250610T000000.tgz.sha256",
+        "hosts/web01/test-20250610T000000Z.tgz",
+        "hosts/web01/test-20250610T000000Z.tgz.sha256",
     ]
     assert outcome == RestoreOutcome.RESTORED
     assert (restore_dir / "src" / "foo.txt").exists()

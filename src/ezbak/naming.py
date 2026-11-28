@@ -8,24 +8,53 @@ from dataclasses import dataclass
 
 from loguru import logger
 from nclutils.utils import new_uid
-from whenever import PlainDateTime
+from whenever import SYSTEM_TZ, Instant, PlainDateTime, ZonedDateTime
 
-from ezbak.constants import BACKUP_EXTENSION, DEFAULT_DATE_PATTERN, TIMESTAMP_REGEX
+from ezbak.constants import (
+    BACKUP_EXTENSION,
+    DEFAULT_DATE_FORMAT,
+    DEFAULT_DATE_PATTERN,
+    TIMESTAMP_REGEX,
+    UTC_SUFFIX,
+)
 from ezbak.logging import escape_control_chars
 
 # Labels that releases before plain "{name}-{timestamp}" names put after the timestamp. A fixed
 # list, because it describes archives already in storage, not the current retention periods.
 _LEGACY_PERIOD_LABELS = ("yearly", "monthly", "weekly", "daily", "hourly", "minutely")
 
-# "{set name}-{timestamp}[-{uid}].{ext}", plus the legacy period label and mixed-case uid that
-# older archives carry. The greedy set name takes the last timestamp-shaped run, so a set name
-# that itself contains a timestamp-shaped run still parses.
+# "{set name}-{timestamp}Z[-{uid}].{ext}", plus the local-time timestamp with no "Z", legacy
+# period label, and mixed-case uid that older archives carry. The greedy set name takes the
+# last timestamp-shaped run, so a set name that itself contains a timestamp-shaped run still
+# parses.
 _BACKUP_FILENAME_REGEX = re.compile(
-    rf"(?P<set_name>.+)-(?P<timestamp>{TIMESTAMP_REGEX.pattern})"
+    rf"(?P<set_name>.+)-(?P<timestamp>{TIMESTAMP_REGEX.pattern})(?P<utc>{UTC_SUFFIX})?"
     rf"(?:-(?:{'|'.join(_LEGACY_PERIOD_LABELS)}))?(?:-[0-9A-Za-z]+)?"
     rf"\.{re.escape(BACKUP_EXTENSION)}",
     flags=re.DOTALL,
 )
+
+
+def resolve_timestamp(*, plain: PlainDateTime, is_utc: bool, tz: str | None) -> ZonedDateTime:
+    """Resolve a name timestamp or restore date to a moment, so both forms compare as instants.
+
+    A timestamp without the UTC suffix is wall-clock time in the configured tz. Its repeated
+    fall-back hour cannot be resolved exactly, so it takes the earlier of the two moments. Backup
+    names and restore dates share this rule, so a timestamp copied from a name selects that backup.
+
+    Args:
+        plain (PlainDateTime): The timestamp without its UTC suffix.
+        is_utc (bool): Whether the timestamp carried the UTC suffix.
+        tz (str | None): The configured IANA timezone, used for local times and for the
+            result. None uses the system timezone.
+
+    Returns:
+        ZonedDateTime: The moment, in `tz`.
+    """
+    zone = tz or SYSTEM_TZ
+    if is_utc:
+        return plain.assume_utc().to_tz(zone)
+    return plain.assume_tz(zone, disambiguation="compatible")
 
 
 @dataclass(frozen=True)
@@ -34,6 +63,23 @@ class BackupFilename:
 
     set_name: str
     timestamp: PlainDateTime
+    is_utc: bool
+
+    @property
+    def timestamp_text(self) -> str:
+        """The timestamp as the filename spells it, including any UTC suffix."""
+        return self.timestamp.format(DEFAULT_DATE_PATTERN) + (UTC_SUFFIX if self.is_utc else "")
+
+    def to_tz(self, tz: str | None) -> ZonedDateTime:
+        """Resolve the timestamp to the moment the backup was made, so backups order by time.
+
+        Args:
+            tz (str | None): The configured IANA timezone. None uses the system timezone.
+
+        Returns:
+            ZonedDateTime: The moment the backup was made, in `tz`.
+        """
+        return resolve_timestamp(plain=self.timestamp, is_utc=self.is_utc, tz=tz)
 
 
 def parse_backup_filename(name: str) -> BackupFilename | None:
@@ -53,8 +99,8 @@ def parse_backup_filename(name: str) -> BackupFilename | None:
     Examples:
         >>> parse_backup_filename("app-db-20250101T000000.tgz").set_name
         'app-db'
-        >>> parse_backup_filename("app-20250101T000000-k3x9q.tgz").set_name
-        'app'
+        >>> parse_backup_filename("app-20250101T000000Z-k3x9q.tgz").is_utc
+        True
         >>> parse_backup_filename("app-20251399T000000.tgz") is None
         True
     """
@@ -75,7 +121,9 @@ def parse_backup_filename(name: str) -> BackupFilename | None:
             f"Timestamp '{raw}' in '{escape_control_chars(name)}' is not a real YYYYMMDDTHHMMSS date and time"
         )
         return None
-    return BackupFilename(set_name=match["set_name"], timestamp=timestamp)
+    return BackupFilename(
+        set_name=match["set_name"], timestamp=timestamp, is_utc=match["utc"] is not None
+    )
 
 
 def new_staging_filename() -> str:
@@ -103,6 +151,22 @@ def backup_name_prefix(name: str) -> str:
     return f"{name}-"
 
 
+def format_name_timestamp(created: Instant) -> str:
+    """Format a moment as a backup name timestamp, so a clock change never reorders names.
+
+    Args:
+        created (Instant): The moment the backup was made.
+
+    Returns:
+        str: "YYYYMMDDTHHMMSSZ", in UTC.
+
+    Examples:
+        >>> format_name_timestamp(Instant.from_utc(2026, 11, 1, 6, 10))
+        '20261101T061000Z'
+    """
+    return created.to_stdlib().strftime(DEFAULT_DATE_FORMAT) + UTC_SUFFIX
+
+
 def build_backup_name(*, name: str, timestamp: str) -> str:
     """Compose a backup filename from its parts.
 
@@ -111,7 +175,7 @@ def build_backup_name(*, name: str, timestamp: str) -> str:
 
     Args:
         name (str): The backup set name.
-        timestamp (str): The formatted timestamp.
+        timestamp (str): The timestamp from `format_name_timestamp`.
 
     Returns:
         str: "{name}-{timestamp}.{ext}".

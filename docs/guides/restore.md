@@ -77,7 +77,10 @@ The date accepts six granularities, from a year down to a second:
 | `YYYYMMDDTHHMM` | `20241215T1430` | the end of the 14:30 minute |
 | `YYYYMMDDTHHMMSS` | `20241215T143022` | that exact second |
 
-The full `YYYYMMDDTHHMMSS` form matches the timestamp in each filename that the
+ezbak reads the date in the configured timezone. To give the date in UTC, add a
+`Z` to any format, for example `20241215T14Z`.
+
+The full `YYYYMMDDTHHMMSSZ` form matches the timestamp in each filename that the
 `list` command prints. Copy that timestamp from a `list` entry to restore that
 exact backup.
 

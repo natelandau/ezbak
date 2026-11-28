@@ -18,7 +18,7 @@ from typing import IO, TYPE_CHECKING, Any, Literal, NoReturn, assert_never, cast
 from loguru import logger
 from nclutils.utils import new_uid
 from pydantic import ValidationError
-from whenever import SYSTEM_TZ, PlainDateTime
+from whenever import PlainDateTime
 
 from ezbak.checksums import HashingReader, HashingWriter
 from ezbak.config import BackupConfig
@@ -28,6 +28,7 @@ from ezbak.constants import (
     DEFAULT_DATE_PATTERN,
     RESTORE_DATE_REGEX,
     RESTORE_POPULATED_IGNORE_FILENAMES,
+    UTC_SUFFIX,
     RestoreOutcome,
     StorageType,
 )
@@ -49,7 +50,7 @@ from ezbak.filters import (
     validate_storage_paths,
 )
 from ezbak.logging import escape_control_chars, instantiate_logger, log_validation_errors
-from ezbak.naming import backup_name_prefix, new_staging_filename
+from ezbak.naming import backup_name_prefix, new_staging_filename, resolve_timestamp
 from ezbak.no_follow import open_regular_file
 from ezbak.sources import (
     SourceHandle,
@@ -1630,7 +1631,9 @@ class EZBak:
         Returns:
             list[Backup]: A list of backup objects sorted by creation time from oldest to newest.
         """
-        return [x for y in self.storage_locations for x in y.backups]
+        return sorted(
+            (x for y in self.storage_locations for x in y.backups), key=lambda b: b.zoned_datetime
+        )
 
     @staticmethod
     def _add_one_unit(period_start: PlainDateTime, unit: PeriodUnit) -> PlainDateTime:
@@ -1675,7 +1678,8 @@ class EZBak:
         59-second edge cases.
 
         Args:
-            point_in_time (str): A no-dash date/time, e.g. "202506" or "20250701T0330".
+            point_in_time (str): A no-dash date/time, e.g. "202506" or "20250701T0330", read in
+                the configured tz, or in UTC when it ends in "Z".
 
         Returns:
             float: POSIX timestamp of the exclusive upper boundary.
@@ -1685,14 +1689,16 @@ class EZBak:
             AssertionError: If the value's length doesn't match one of the six recognized shapes (unreachable given the regex check above).
         """
         if not RESTORE_DATE_REGEX.match(point_in_time):
-            msg = f"Invalid restore date: {point_in_time!r} (expected YYYY[MM[DD[THH[MM[SS]]]]])"
+            msg = f"Invalid restore date: {point_in_time!r} (expected YYYY[MM[DD[THH[MM[SS]]]]][Z])"
             raise ConfigurationError(msg)
+        is_utc = point_in_time.endswith(UTC_SUFFIX)
+        date_digits = point_in_time.removesuffix(UTC_SUFFIX)
 
         # Single source of truth: shape length determines both the start-of-period
         # padding and the unit to advance by one for the exclusive boundary.
         suffix: str
         unit: PeriodUnit
-        match len(point_in_time):
+        match len(date_digits):
             case 4:
                 suffix, unit = "0101T000000", "years"
             case 6:
@@ -1710,11 +1716,11 @@ class EZBak:
                 # lengths, so no other length can reach this branch. `len()`
                 # returns plain `int`, not a Literal, so a type checker cannot prove this
                 # via `assert_never`; fail loudly instead of a silent fallback.
-                msg = f"Unhandled restore date length: {len(point_in_time)}"
+                msg = f"Unhandled restore date length: {len(date_digits)}"
                 raise AssertionError(msg)
 
         try:
-            period_start = PlainDateTime.parse(point_in_time + suffix, pattern=DEFAULT_DATE_PATTERN)
+            period_start = PlainDateTime.parse(date_digits + suffix, pattern=DEFAULT_DATE_PATTERN)
             # Advance inside the try: an out-of-range field (e.g. month 13) fails the
             # parse, and a boundary past PlainDateTime's max year (e.g. "9999" + 1 year)
             # fails the add. Both must surface as a clean ConfigurationError, not a raw
@@ -1724,8 +1730,9 @@ class EZBak:
             msg = f"Invalid restore date: {point_in_time!r}"
             raise ConfigurationError(msg) from e
 
-        boundary = boundary_plain.assume_tz(self.settings.tz or SYSTEM_TZ)
-        return boundary.timestamp()
+        return resolve_timestamp(
+            plain=boundary_plain, is_utc=is_utc, tz=self.settings.tz
+        ).timestamp()
 
     def get_backup_as_of(self, point_in_time: str) -> Backup | None:
         """Find the newest backup at or before a point in time for point-in-time recovery.
@@ -1734,7 +1741,7 @@ class EZBak:
         period named by ``point_in_time``, so an older backup can be restored instead of
         only the latest. Accepts the no-dash filename timestamp shape at any granularity:
         ``YYYY``, ``YYYYMM``, ``YYYYMMDD``, ``YYYYMMDDTHH``, ``YYYYMMDDTHHMM``, or
-        ``YYYYMMDDTHHMMSS``.
+        ``YYYYMMDDTHHMMSS``, read in the configured tz, or in UTC with a trailing ``Z``.
 
         Args:
             point_in_time (str): The moment to restore as of, e.g. "20250102".

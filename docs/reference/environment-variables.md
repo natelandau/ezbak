@@ -54,15 +54,17 @@ process environment wins over the same key in a file.
 
 ## TZ and EZBAK_TZ
 
-ezbak stamps each backup with a timestamp. The timezone comes from one of two
-places:
+Backup names always use UTC. The configured timezone sets the calendar periods
+for retention and the meaning of a restore date without a `Z`. The timezone
+comes from one of two places:
 
 - `TZ` sets the system timezone of the container. ezbak uses it when no explicit
   timezone is configured. This is the usual way to set the timezone in a
   container. The image ships with `TZ=Etc/UTC`, so an unconfigured container
-  stamps timestamps in UTC.
+  uses UTC.
 - `EZBAK_TZ` sets the `tz` field of ezbak directly and overrides the system
-  timezone.
+  timezone. It does not change the `EZBAK_CRON` schedule, which always follows
+  `TZ`.
 
-Set one of the two so the timestamps match your expectations. For the timestamp
-format, see [Backup names](../concepts/backup-names.md).
+Set one of the two so that retention days and restore dates match your local
+time. For the timestamp format, see [Backup names](../concepts/backup-names.md).

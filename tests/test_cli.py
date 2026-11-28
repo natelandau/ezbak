@@ -17,7 +17,7 @@ import time_machine
 from cappa.base import invoke, parse
 
 from ezbak.cli import CreateCommand, EZBakCLI, build_config
-from ezbak.constants import DEFAULT_DATE_FORMAT, LogLevel
+from ezbak.constants import DEFAULT_DATE_FORMAT, UTC_SUFFIX, LogLevel
 from ezbak.logging import instantiate_logger
 from tests.helpers import FIXTURE_ARCHIVE, LEGACY_BACKUP_NAMES
 
@@ -49,7 +49,7 @@ def test_cli_create_backup(filesystem):
     )
 
     # Then: both storage paths hold the archive
-    filename = f"test-{frozen_time_str}.tgz"
+    filename = f"test-{frozen_time_str}{UTC_SUFFIX}.tgz"
     assert (dest1 / filename).exists()
     assert (dest2 / filename).exists()
 

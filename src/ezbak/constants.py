@@ -10,11 +10,17 @@ DEFAULT_DATE_FORMAT = "%Y%m%dT%H%M%S"
 DEFAULT_DATE_PATTERN = "YYYYMMDD'T'HHmmss"
 # [0-9], not \d: \d also matches non-ASCII digits, which the timestamp parser rejects
 TIMESTAMP_REGEX = re.compile(r"[0-9]{8}T[0-9]{6}")
+# Marks a name timestamp, or a restore date, as UTC. Without it the time is wall-clock time in
+# the configured tz, the form older releases wrote.
+UTC_SUFFIX = "Z"
 # Accepts the no-dash filename timestamp shape at any granularity:
-# YYYY, YYYYMM, YYYYMMDD, YYYYMMDDTHH, YYYYMMDDTHHMM, YYYYMMDDTHHMMSS
+# YYYY, YYYYMM, YYYYMMDD, YYYYMMDDTHH, YYYYMMDDTHHMM, YYYYMMDDTHHMMSS, each with an optional
+# UTC_SUFFIX.
 # `\Z` (not `$`) so a trailing newline does not slip through: `$` also matches
 # just before a final `\n`, which would pass a value like "20250101\n".
-RESTORE_DATE_REGEX = re.compile(r"^\d{4}(\d{2}(\d{2}(T\d{2}(\d{2}(\d{2})?)?)?)?)?\Z")
+RESTORE_DATE_REGEX = re.compile(
+    rf"^\d{{4}}(\d{{2}}(\d{{2}}(T\d{{2}}(\d{{2}}(\d{{2}})?)?)?)?)?{UTC_SUFFIX}?\Z"
+)
 DEFAULT_COMPRESSION_LEVEL = 6
 # Chunk and flush sizes for file writes that must bound dirty page cache: NFS has no
 # per-cgroup writeback accounting, so a memory-limited container writing a large file

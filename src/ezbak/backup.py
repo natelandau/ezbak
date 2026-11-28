@@ -3,15 +3,16 @@
 from pathlib import Path, PurePosixPath
 
 from loguru import logger
-from whenever import SYSTEM_TZ, Instant, TimeZoneNotFoundError
+from whenever import Instant, TimeZoneNotFoundError
 
-from ezbak.constants import (
-    DEFAULT_DATE_FORMAT,
-    DEFAULT_DATE_PATTERN,
-    StorageType,
-)
+from ezbak.constants import StorageType
 from ezbak.logging import escape_control_chars
-from ezbak.naming import add_uid_suffix, build_backup_name, parse_backup_filename
+from ezbak.naming import (
+    add_uid_suffix,
+    build_backup_name,
+    format_name_timestamp,
+    parse_backup_filename,
+)
 
 
 class Backup:
@@ -39,14 +40,13 @@ class Backup:
 
         parsed = parse_backup_filename(name)
         if parsed is None:
-            msg = f"Backup name '{escape_control_chars(name)}' is not '{{name}}-YYYYMMDDTHHMMSS' with a real timestamp"
+            msg = f"Backup name '{escape_control_chars(name)}' is not '{{name}}-YYYYMMDDTHHMMSS[Z]' with a real timestamp"
             logger.warning(msg)
             raise ValueError(msg)
-        plain_dt = parsed.timestamp
-        self.timestamp = plain_dt.format(DEFAULT_DATE_PATTERN)
+        self.timestamp = parsed.timestamp_text
 
         try:
-            self.zoned_datetime = plain_dt.assume_tz(self.tz or SYSTEM_TZ)
+            self.zoned_datetime = parsed.to_tz(self.tz)
         except TimeZoneNotFoundError as e:
             logger.error(e)
             raise
@@ -89,13 +89,11 @@ class StorageLocation:
         storage_type: StorageType,
         backups: list[Backup],
         name: str,
-        tz: str | None = None,
     ) -> None:
         self.storage_path = storage_path
         self.storage_type = storage_type
         self.backups = backups
         self.name = name
-        self.tz = tz
 
         # This variable is only used for logging purposes.
         self.logging_name = (
@@ -107,26 +105,16 @@ class StorageLocation:
     def generate_new_backup_name(self) -> str:
         """Generate a unique, sortable backup filename for the current time.
 
-        Produce a ``{name}-{timestamp}.{extension}`` filename, appending a short
+        Produce a ``{name}-{timestamp}Z.{extension}`` filename, appending a short
         unique id only when another backup already holds that exact name. Use this
-        to give each new archive a consistent, collision-free name.
+        to give each new archive a consistent, collision-free name. The timestamp is
+        UTC, so a clock change never gives a later backup an earlier name.
 
         Returns:
             str: The generated backup filename.
-
-        Raises:
-            TimeZoneNotFoundError: If the configured timezone identifier is invalid.
         """
         logger.trace("Generating new backup name")
-        i = Instant.now()
-
-        try:
-            now = i.to_tz(self.tz or SYSTEM_TZ)
-        except TimeZoneNotFoundError as e:
-            logger.error(e)
-            raise
-
-        timestamp = now.to_stdlib().strftime(DEFAULT_DATE_FORMAT)
+        timestamp = format_name_timestamp(Instant.now())
         filename = build_backup_name(name=self.name, timestamp=timestamp)
 
         # Compare basenames: a local backup's name omits the subdirectory a set name with "/"
