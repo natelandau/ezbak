@@ -124,9 +124,9 @@ unless you name a point in time or use `--skip-if-no-backup`.
 
 | Option | Short | Description | Default |
 | --- | --- | --- | --- |
-| `--restore-path` | `-d` | Directory to restore into. Required. | |
+| `--restore-path` | `-d` | Directory to restore into. Required. Must not be or contain a storage location. | |
 | `--restore-date` | `-t` | Restore the newest backup at or before this time. | |
-| `--clean-before-restore` | | Empty the restore path as part of the restore. Refuses to target a storage location. | `False` |
+| `--clean-before-restore` | | Empty the restore path as part of the restore. | `False` |
 | `--skip-if-no-backup` | | Exit cleanly instead of failing when no backup exists. | `False` |
 | `--skip-if-populated` | | Skip the restore, as success, when the target already holds data. `--clean-before-restore` bypasses this. | `False` |
 | `--uid` | `-u` | Set owner UID on the restored files. | |

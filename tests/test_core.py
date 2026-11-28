@@ -814,7 +814,7 @@ def test_create_backup_reports_a_glob_failure_instead_of_raising(
     assert not list(dest.glob("*.tgz"))
 
 
-def test_list_and_restore_without_source_paths(filesystem, tmp_path):
+def test_list_and_restore_without_source_paths(filesystem, restore_dir):
     """Verify listing and restoring do not require source paths."""
     # Given an app configured with no source paths (e.g. a container restore)
     _, dest1, _ = filesystem
@@ -824,7 +824,7 @@ def test_list_and_restore_without_source_paths(filesystem, tmp_path):
     assert app.list_backups() == []
 
     # When restoring, then no backup is found and no "No source paths provided" error is raised
-    assert app.restore_backup(restore_path=tmp_path) is RestoreOutcome.NO_BACKUP
+    assert app.restore_backup(restore_path=restore_dir) is RestoreOutcome.NO_BACKUP
 
 
 def test_restore_empty_bucket_still_reports_no_backup(make_s3_app, restore_dir) -> None:

@@ -45,6 +45,15 @@ time, empty the target first, or set ownership on the restored files.
     pass `--no-use-checksums`. See
     [Archive integrity checksums](../concepts/checksums.md).
 
+!!! warning "A restore path must not contain a storage location"
+
+    ezbak rejects a restore whose path is, or contains, one of your `--storage`
+    locations. A clean restore there deletes the backups. A restore without
+    `--clean-before-restore` can also delete them, or put pruned backups back.
+    A restore into a subdirectory of a storage location is allowed. ezbak
+    compares the real directories, so it also catches two container mounts that
+    point at the same host path.
+
 ## Restore a backup from a point in time
 
 Set a restore date to recover the state of an earlier moment. ezbak restores the
@@ -102,14 +111,6 @@ ezbak extracts the archive into a staging directory inside the restore path. It
 swaps that directory into place only after the extract succeeds. ezbak empties
 the target at that last step, so a failed download or extract leaves the existing
 contents intact. See [Failure behavior](../concepts/failure-behavior.md).
-
-!!! warning "A clean restore refuses to target a storage location"
-
-    ezbak rejects a clean restore whose path is, or contains, one of your
-    `--storage` locations, because emptying that path deletes the backups. A
-    restore into a subdirectory of a storage location is still allowed. ezbak
-    compares the real directories, so it also catches two container mounts that
-    point at the same host path.
 
 !!! note "A restore clears stale SQLite journals it finds"
 

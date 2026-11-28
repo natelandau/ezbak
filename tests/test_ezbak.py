@@ -592,8 +592,9 @@ def test_restore_preserves_staging_on_commit_failure(backed_up, restore_dir, mon
     assert any(staging_dirs[0].iterdir())  # holds the extracted files
 
 
-def test_restore_into_storage_path_is_rejected(filesystem, backed_up, tmp_path, monkeypatch):
-    """Verify restoring into or above a storage location is refused before any deletion."""
+@pytest.mark.parametrize("clean", [True, False], ids=["clean", "overlay"])
+def test_restore_into_storage_path_is_rejected(filesystem, backed_up, tmp_path, monkeypatch, clean):
+    """Verify restoring into or above a storage location is refused, and below it allowed."""
     _, storage, _ = filesystem
     mgr = backed_up()
     archives_before = {p.name for p in storage.iterdir() if p.is_file()}
@@ -601,12 +602,12 @@ def test_restore_into_storage_path_is_rejected(filesystem, backed_up, tmp_path, 
 
     # Restoring into the storage dir itself is rejected...
     with pytest.raises(ConfigurationError):
-        mgr.restore_backup(storage, clean_before_restore=True)
+        mgr.restore_backup(storage, clean_before_restore=clean)
 
-    # ...and into a parent that contains the storage dir (a clean restore there
-    # would empty the storage subtree).
+    # ...and into a parent that contains the storage dir, where a clean restore empties
+    # the storage subtree and an overlay can replace it or add archives to it.
     with pytest.raises(ConfigurationError):
-        mgr.restore_backup(tmp_path, clean_before_restore=True)
+        mgr.restore_backup(tmp_path, clean_before_restore=clean)
 
     # ...and into a second path to the storage dir. With resolve() unable to collapse the
     # symlink, it stands in for a bind mount, which only the device+inode check can catch.
@@ -615,7 +616,26 @@ def test_restore_into_storage_path_is_rejected(filesystem, backed_up, tmp_path, 
     with monkeypatch.context() as patch:
         patch.setattr(Path, "resolve", Path.absolute)
         with pytest.raises(ConfigurationError):
-            mgr.restore_backup(alias, clean_before_restore=True)
+            mgr.restore_backup(alias, clean_before_restore=clean)
+
+    # A subdirectory of the storage dir is outside the index, so restoring there is allowed.
+    inside_storage = storage / "restored"
+    inside_storage.mkdir()
+    assert mgr.restore_backup(inside_storage, clean_before_restore=clean) is RestoreOutcome.RESTORED
+
+    # A restore into a mount of a directory whose subdirectory is also mounted as the storage
+    # dir is rejected. Only the mount table shows the overlap. The space checks its escape.
+    app_data = tmp_path / "app data"
+    app_data.mkdir()
+    mount_table = tmp_path / "mountinfo"
+    escaped_app_data = str(app_data.resolve()).replace(" ", "\\040")
+    mount_table.write_text(
+        f"36 25 8:1 /srv/app {escaped_app_data} rw - ext4 /dev/sda1 rw\n"
+        f"37 25 8:1 /srv/app/backups {storage.resolve()} rw - ext4 /dev/sda1 rw\n"
+    )
+    monkeypatch.setattr("ezbak.core._MOUNTINFO_PATH", mount_table)
+    with pytest.raises(ConfigurationError):
+        mgr.restore_backup(app_data, clean_before_restore=clean)
 
     # No archive was deleted by any rejected restore.
     assert {p.name for p in storage.iterdir() if p.is_file()} == archives_before
