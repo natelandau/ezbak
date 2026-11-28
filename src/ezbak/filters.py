@@ -116,7 +116,8 @@ def validate_storage_paths(
 
     Args:
         storage_paths (list[Path] | None): The storage paths to validate.
-        create_if_missing (bool): Whether to create the storage paths if they do not exist.
+        create_if_missing (bool): Whether to create missing storage paths, readable only by
+            their owner.
 
     Raises:
         ConfigurationError: If no storage paths are provided or a storage path does not exist and create_if_missing is False.
@@ -128,7 +129,8 @@ def validate_storage_paths(
     for storage_path in storage_paths:
         if not storage_path.exists():
             if create_if_missing:
-                storage_path.mkdir(parents=True, exist_ok=True)
+                # Owner-only: the directory holds archives of files the source may keep private.
+                storage_path.mkdir(mode=0o700, parents=True, exist_ok=True)
             else:
                 msg = f"Storage path does not exist: {storage_path}"
                 raise ConfigurationError(msg)

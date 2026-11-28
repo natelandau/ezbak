@@ -1,6 +1,7 @@
 """Tests for the local-filesystem storage backend."""
 
 import os
+from collections.abc import Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import BinaryIO
@@ -21,20 +22,36 @@ FROZEN_TIME = datetime(2025, 6, 9, tzinfo=UTC)
 
 
 @pytest.mark.parametrize("content", [b"x" * 1_000, b""], ids=["1kb", "empty"])
-def test_copy_with_periodic_fsync_copies_content_and_mode(tmp_path, content):
-    """Verify the chunked copy reproduces the source content and permissions."""
-    # Given a source file with known content and a non-default mode
+def test_copy_with_periodic_fsync_copies_content(tmp_path, content):
+    """Verify the chunked copy reproduces the source content."""
+    # Given a source file with known content
     src = tmp_path / "src.tgz"
     src.write_bytes(content)
-    src.chmod(0o640)
     dst = tmp_path / "dst.tgz"
 
     # When copying
     copy_with_periodic_fsync(src=src, dst=dst)
 
-    # Then the destination matches the source byte-for-byte and mode-for-mode
+    # Then the destination matches the source byte-for-byte
     assert dst.read_bytes() == src.read_bytes()
-    assert dst.stat().st_mode & 0o777 == 0o640
+
+
+def test_copy_with_periodic_fsync_mode_ignores_umask(tmp_path):
+    """Verify the copy is owner read-write even under a umask that clears owner bits."""
+    # Given a umask that would leave a freshly created file owner read-only
+    src = tmp_path / "src.tgz"
+    src.write_bytes(b"data")
+    dst = tmp_path / "dst.tgz"
+    previous = os.umask(0o277)
+
+    # When copying
+    try:
+        copy_with_periodic_fsync(src=src, dst=dst)
+    finally:
+        os.umask(previous)
+
+    # Then the copy has exactly mode 0600
+    assert dst.stat().st_mode & 0o777 == 0o600
 
 
 def test_copy_with_periodic_fsync_fsyncs_each_interval(tmp_path, mocker):
@@ -105,6 +122,33 @@ def test_missing_storage_directory_is_created_on_first_use(filesystem, restore_d
 
     # Then the directory exists
     assert new_dest.is_dir()
+
+
+@pytest.fixture
+def permissive_umask() -> Iterator[None]:
+    """Run the test under umask 022, the container's default, and restore the previous one."""
+    previous = os.umask(0o022)
+    yield
+    os.umask(previous)
+
+
+@pytest.mark.usefixtures("permissive_umask")
+def test_local_backup_is_readable_only_by_its_owner(filesystem):
+    """Verify archives, sidecars, and created storage directories deny group and other access."""
+    # Given a storage path that does not exist yet and a world-readable source file
+    src_dir, dest1, _ = filesystem
+    (src_dir / "foo.txt").chmod(0o644)
+    new_dest = dest1 / "new_dir"
+    app = ezbak(name="test", source_paths=[src_dir], storage_paths=[new_dest])
+
+    # When the first backup runs
+    (backup,) = app.create_backup()
+
+    # Then only the owner can read the archive, its sidecar, or the directory holding them
+    assert backup.path is not None
+    assert backup.path.stat().st_mode & 0o777 == 0o600
+    assert (new_dest / sidecar_name(backup.path.name)).stat().st_mode & 0o777 == 0o600
+    assert new_dest.stat().st_mode & 0o777 == 0o700
 
 
 def test_local_backend_write_raises_storage_write_error(filesystem, mocker):

@@ -34,6 +34,21 @@ directories plus a bucket means three copies of each backup. This is how the
 [orchestration pattern](../orchestration/index.md) works. It keeps a local copy
 on the host, and a shared copy in S3 that follows the job to another host.
 
+## File permissions in local storage
+
+A backup often holds copies of private files, such as secrets and databases. So
+only the user that runs ezbak can read a local backup:
+
+- Each backup and [checksum file](checksums.md) that ezbak writes has mode
+  `0600`. The umask does not change this mode. ezbak does not change the mode of
+  a backup that exists.
+- If a storage directory does not exist, ezbak creates it with mode `0700`.
+  ezbak does not change the mode of a directory that exists.
+
+A restore reads the archive as the user that runs the restore. Run the backup
+and restore tasks as the same user, or run the restore as root. If the restore
+runs as a different user, the restore fails.
+
 ## Symlinks in a local storage directory
 
 ezbak never follows a symlink in a local storage directory. Other jobs or hosts

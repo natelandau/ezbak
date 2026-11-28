@@ -27,9 +27,13 @@ from ezbak.storage.base import StorageBackend
 # O_NOFOLLOW guards the same case on filesystems with weak O_EXCL semantics.
 _CREATE_NEW_FILE_FLAGS = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
 
+# Archives hold copies of files the source may have kept private, such as secrets and
+# databases, so only the user that wrote them may read them, whatever the umask.
+_PUBLISHED_FILE_MODE = 0o600
 
-def _publish_new_file(*, dst: Path, write: Callable[[BinaryIO], object], mode: int) -> None:
-    """Write a fresh regular file and atomically publish it as `dst`, never following a link.
+
+def _publish_new_file(*, dst: Path, write: Callable[[BinaryIO], object]) -> None:
+    """Write a fresh owner-only regular file and atomically publish it as `dst`, never following a link.
 
     Use this for every write into a storage directory, which other principals can write to.
     A failed or killed write never leaves a truncated file under the final name.
@@ -37,7 +41,6 @@ def _publish_new_file(*, dst: Path, write: Callable[[BinaryIO], object], mode: i
     Args:
         dst (Path): The final path to publish.
         write (Callable[[BinaryIO], object]): Writes the content into the open staging file.
-        mode (int): Permission bits for the published file.
 
     Raises:
         OSError: If the write or rename fails, or if `dst` is not the staged file after the
@@ -48,7 +51,7 @@ def _publish_new_file(*, dst: Path, write: Callable[[BinaryIO], object], mode: i
     # other's staging file; the leading dot keeps it out of the `{name}-*.tgz` index glob.
     tmp_dst = dst.with_name(f".{dst.name}.{new_uid(bits=64)}.partial")
     try:
-        written = _write_staging_file(path=tmp_dst, write=write, mode=mode)
+        written = _write_staging_file(path=tmp_dst, write=write)
         tmp_dst.replace(dst)
         _require_published_file(dst=dst, written=written)
     except OSError:
@@ -56,24 +59,21 @@ def _publish_new_file(*, dst: Path, write: Callable[[BinaryIO], object], mode: i
         raise
 
 
-def _write_staging_file(
-    *, path: Path, write: Callable[[BinaryIO], object], mode: int
-) -> os.stat_result:
-    """Create `path` exclusively, fill it, and set its mode through the open descriptor.
+def _write_staging_file(*, path: Path, write: Callable[[BinaryIO], object]) -> os.stat_result:
+    """Create `path` exclusively as an owner-only file and fill it.
 
     Args:
         path (Path): The staging path, which must not exist.
         write (Callable[[BinaryIO], object]): Writes the content into the open file.
-        mode (int): Permission bits to set.
 
     Returns:
         os.stat_result: The fstat of the written file, to check the published name against.
     """
-    # 0o600 keeps the content private until fchmod sets the final mode.
-    fd = os.open(path=path, flags=_CREATE_NEW_FILE_FLAGS, mode=0o600)
+    fd = os.open(path=path, flags=_CREATE_NEW_FILE_FLAGS, mode=_PUBLISHED_FILE_MODE)
     with os.fdopen(fd=fd, mode="wb") as f:
+        # The umask can only clear bits from the create mode, so set the mode exactly.
+        os.fchmod(fd=f.fileno(), mode=_PUBLISHED_FILE_MODE)
         write(f)
-        os.fchmod(fd=f.fileno(), mode=mode)
         return os.fstat(f.fileno())
 
 
@@ -134,13 +134,11 @@ def copy_with_periodic_fsync(
         chunk_size (int): Bytes read per iteration.
     """
     with src.open("rb") as fsrc:
-        mode = stat.S_IMODE(os.fstat(fsrc.fileno()).st_mode)
         _publish_new_file(
             dst=dst,
             write=lambda fdst: _write_chunks_with_fsync(
                 src=fsrc, dst=fdst, fsync_interval=fsync_interval, chunk_size=chunk_size
             ),
-            mode=mode,
         )
 
 
@@ -342,13 +340,7 @@ class LocalBackend(StorageBackend):
             return
         sidecar_path = backup.path.parent / sidecar_name(backup.path.name)
         try:
-            # Match the archive's mode so the sidecar is never more readable than it. A
-            # link swapped in at the archive name reports 0o777, so fall back to private.
-            archive_st_mode = backup.path.lstat().st_mode
-            archive_mode = stat.S_IMODE(archive_st_mode) if stat.S_ISREG(archive_st_mode) else 0o600
-            _publish_new_file(
-                dst=sidecar_path, write=lambda f: f.write(content.encode()), mode=archive_mode
-            )
+            _publish_new_file(dst=sidecar_path, write=lambda f: f.write(content.encode()))
         except OSError as e:
             # Best-effort: the archive is intact, just unverifiable later.
             logger.warning(f"Failed to write checksum sidecar '{sidecar_path}': {e}")
