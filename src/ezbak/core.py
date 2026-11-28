@@ -718,9 +718,40 @@ def _incomplete_restore_was_clean(destination: Path) -> bool:
     return _MARKER_CLEAN_LINE in lines
 
 
-def _clear_incomplete_restore(destination: Path) -> None:
-    """Remove leftover staging dirs and the incomplete-restore marker after a successful commit."""
-    _reap_orphaned_staging(destination)
+def _remove_staging_prefix_entries(destination: Path) -> None:
+    """Remove every top-level entry named with the staging prefix, after a clean restore.
+
+    The clean commit spares these names so it never deletes ezbak's own staging or marker,
+    which would leave behind a file the job created under such a name. Symlinks are unlinked,
+    never followed. Removal is best effort, so a failure only logs a warning and never fails a
+    restore whose commit already succeeded.
+    """
+    try:
+        entries = list(destination.glob(f"{_STAGING_PREFIX}*"))
+    except OSError as e:
+        logger.warning(f"Failed to list leftover staging entries in '{destination}': {e}")
+        return
+
+    for entry in entries:
+        try:
+            _remove_path(entry)
+        except OSError as e:
+            logger.warning(f"Failed to remove leftover staging entry '{entry}': {e}")
+
+
+def _clear_incomplete_restore(destination: Path, *, clean: bool) -> None:
+    """Remove leftover staging and the incomplete-restore marker after a successful commit.
+
+    Args:
+        destination (Path): The restore path the commit just completed in.
+        clean (bool): Whether the commit emptied the restore path. A clean restore also
+            removes files named with the staging prefix, so the restore path holds only the
+            backup's files.
+    """
+    if clean:
+        _remove_staging_prefix_entries(destination)
+    else:
+        _reap_orphaned_staging(destination)
     marker = destination / INCOMPLETE_RESTORE_MARKER
     try:
         marker.unlink(missing_ok=True)
@@ -1394,7 +1425,7 @@ class EZBak:
                     except OSError as e:
                         logger.warning(f"Failed to remove restore staging dir '{staging}': {e}")
 
-            _clear_incomplete_restore(destination)
+            _clear_incomplete_restore(destination, clean=clean)
         finally:
             backend.cleanup_restore_artifact(tarfile_path)
 

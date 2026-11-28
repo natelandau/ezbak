@@ -395,22 +395,28 @@ def test_prune_missing_file(tmp_path, mocker):
         assert Path(tmp_path / filename).exists()
 
 
-def test_restore_clean_is_atomic(filesystem, backed_up, restore_dir):
+def test_restore_clean_is_atomic(filesystem, backed_up, restore_dir, tmp_path):
     """Verify a clean restore replaces contents and leaves no staging dir behind."""
-    # Given a backup and a restore target holding a stale file
+    # Given a backup and a restore target holding a stale file, plus a file and a symlink
+    # whose names start with the restore staging prefix
     src_dir, _, _ = filesystem
     mgr = backed_up()
     (restore_dir / "stale.txt").write_text("stale")
+    (restore_dir / ".ezbak-restore-notes").write_text("stray")
+    outside = tmp_path / "outside.txt"
+    outside.write_text("outside")
+    (restore_dir / ".ezbak-restore-link").symlink_to(outside)
 
     # When restoring with clean_before_restore
     outcome = mgr.restore_backup(restore_dir, clean_before_restore=True)
 
-    # Then only the backup's tree remains
+    # Then only the backup's tree remains, and the symlink's target is untouched
     assert outcome is RestoreOutcome.RESTORED
     assert relative_tree(restore_dir) == {
         Path(src_dir.name),
         *(Path(src_dir.name) / p for p in relative_tree(src_dir)),
     }
+    assert outside.read_text() == "outside"
 
 
 def test_restore_extract_failure_leaves_dest_intact(
