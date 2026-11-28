@@ -15,10 +15,11 @@ import stat
 import subprocess  # ruff:ignore[suspicious-subprocess-import]
 import sys
 import time
-from contextlib import closing
+from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import TYPE_CHECKING
 from urllib.parse import quote
 
 from loguru import logger
@@ -27,6 +28,9 @@ from ezbak.constants import COPY_CHUNK_SIZE
 from ezbak.exceptions import ConfigurationError, SqliteSnapshotError
 from ezbak.no_follow import NO_FOLLOW_READ_FLAGS
 from ezbak.sources import open_source
+
+if TYPE_CHECKING:
+    from collections.abc import Generator
 
 # Longest a snapshot waits on another process's write lock. `Connection.backup()` retries
 # SQLITE_BUSY forever on its own, so without a bound one long write transaction wedges a
@@ -39,6 +43,7 @@ SQLITE_SUPER_JOURNAL_REFUSED: str = "it names a super-journal"
 SQLITE_HOT_JOURNAL_CHANGED: str = "or its hot journal changed while ezbak copied them"
 SQLITE_WORKER_OUTPUT_REJECTED: str = "to leave a regular file it owns with one link"
 SQLITE_SNAPSHOT_EXCEEDS_FREE_SPACE: str = "than the filesystem it is written to has free"
+SQLITE_SOURCE_REPLACED: str = "was replaced while ezbak opened it"
 
 # How long a snapshot's integrity check may run. The check evaluates expressions the service's
 # schema defines, such as virtual generated columns, for every row, so a tiny database can make
@@ -83,6 +88,82 @@ def _refuse_copy_larger_than_free_space(source: Path, *, size: int, dest: Path) 
         raise SqliteSnapshotError(msg)
 
 
+@contextmanager
+def _open_without_symlinks(path: Path) -> Generator[int]:
+    """Open a file the service can replace, refusing a symlink in any component of its path.
+
+    Use this instead of an `O_NOFOLLOW` open by path, which guards only the last component:
+    a parent directory the service swaps for a symlink would still redirect the open.
+
+    Args:
+        path (Path): The file to open.
+
+    Yields:
+        int: A read-only descriptor, closed when the block exits.
+
+    Raises:
+        FileNotFoundError: If `path` or one of its directories does not exist.
+        SqliteSnapshotError: If the path contains a symlink, or `path` is neither a regular
+            file nor a directory.
+    """
+    try:
+        with open_source(path.absolute()) as handle:
+            yield handle.fd
+    except ConfigurationError as e:
+        # Callers tell a file the service removed apart from one it replaced.
+        if isinstance(e.__cause__, FileNotFoundError):
+            raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), str(path)) from e
+        msg = f"Refusing to read '{path}': {e}"
+        raise SqliteSnapshotError(msg) from e
+
+
+def _identity_without_symlinks(path: Path) -> tuple[int, int]:
+    """Identify the regular file at `path`, refusing a symlink in any component of its path.
+
+    Call this only while no SQLite connection to `path` is open. It opens and closes the file,
+    and closing any descriptor to a file drops every POSIX lock the process holds on it,
+    SQLite's included.
+
+    Args:
+        path (Path): The file to identify.
+
+    Returns:
+        tuple[int, int]: The device and inode numbers.
+
+    Raises:
+        SqliteSnapshotError: If the path contains a symlink or `path` is not a regular file.
+    """
+    with _open_without_symlinks(path) as fd:
+        file_stat = os.fstat(fd)
+    if not stat.S_ISREG(file_stat.st_mode):
+        file_type = stat.S_IFMT(file_stat.st_mode)
+        msg = f"Expected '{path}' to be a regular file, found file type {file_type:#o}"
+        raise SqliteSnapshotError(msg)
+    return (file_stat.st_dev, file_stat.st_ino)
+
+
+def _regular_file_identity(path: Path) -> tuple[int, int]:
+    """Identify the regular file at `path` without opening it or following a symlink at its name.
+
+    Use this to confirm that a path still names the file `_identity_without_symlinks` found,
+    including while a SQLite connection to it holds locks.
+
+    Args:
+        path (Path): The file to identify.
+
+    Returns:
+        tuple[int, int]: The device and inode numbers.
+
+    Raises:
+        SqliteSnapshotError: If `path` is a symlink or anything else but a regular file.
+    """
+    file_stat = path.lstat()
+    if not stat.S_ISREG(file_stat.st_mode):
+        msg = f"'{path}' {SQLITE_SOURCE_REPLACED}; expected a regular file"
+        raise SqliteSnapshotError(msg)
+    return (file_stat.st_dev, file_stat.st_ino)
+
+
 def _copy_read_only(source: Path, *, dest: Path) -> None:
     """Copy `source` to `dest` through the online-backup API over a read-only connection.
 
@@ -97,7 +178,14 @@ def _copy_read_only(source: Path, *, dest: Path) -> None:
         TimeoutError: If another process holds a lock on the source or destination past
             `SQLITE_BACKUP_LOCK_TIMEOUT_SECONDS`. It is an `OSError`, which callers handle.
         sqlite3.OperationalError: If reading the database's size fails for another reason.
+        SqliteSnapshotError: If `source` is reached through a symlink, is not a regular file,
+            or is replaced while SQLite opens it.
     """
+    # SQLite opens by path and follows a symlink, and Python cannot pass it SQLITE_OPEN_NOFOLLOW.
+    # Checking the file before and after the open catches a swap of the file or a directory
+    # above it that is still in place once the open finishes. A swap undone within that window
+    # is not caught.
+    opened_identity = _identity_without_symlinks(source)
     # The path is percent-encoded because SQLite parses a URI filename, so a bare '?', '#', or
     # '%' in it would be structure.
     dsn = f"file:{quote(str(source))}?mode=ro"
@@ -136,6 +224,9 @@ def _copy_read_only(source: Path, *, dest: Path) -> None:
             if getattr(e, "sqlite_errorcode", 0) & 0xFF == sqlite3.SQLITE_BUSY:
                 raise TimeoutError(timed_out) from e
             raise
+        if _regular_file_identity(source) != opened_identity:
+            msg = f"'{source}' {SQLITE_SOURCE_REPLACED}; expected the same regular file throughout"
+            raise SqliteSnapshotError(msg)
         _refuse_copy_larger_than_free_space(source, size=size, dest=dest)
         src_conn.backup(dest_conn, progress=_abort_when_stuck)
 
@@ -143,20 +234,22 @@ def _copy_read_only(source: Path, *, dest: Path) -> None:
 def _copy_regular_file(source: Path, *, dest: Path) -> None:
     """Copy a file the backed-up service controls into ezbak's staging.
 
-    Use this instead of `shutil.copyfile` for any file the service can replace. `O_NOFOLLOW`
-    refuses a planted symlink that would pull in a file from outside the source, and
-    `O_NONBLOCK` keeps a planted fifo from blocking the open forever.
+    Use this instead of `shutil.copyfile` for any file the service can replace. The open
+    refuses a planted symlink anywhere in the path that would pull in a file from outside the
+    source, and `O_NONBLOCK` keeps a planted fifo from blocking the open forever.
 
     Args:
         source (Path): The file to copy.
         dest (Path): The new file to create. It must not exist.
 
     Raises:
-        SqliteSnapshotError: If `source` is not a regular file or would not fit in the free
-            space of the filesystem it is written to.
+        SqliteSnapshotError: If `source` is reached through a symlink, is not a regular file,
+            or would not fit in the free space of the filesystem it is written to.
     """
-    fd = os.open(source, flags=NO_FOLLOW_READ_FLAGS)
-    with os.fdopen(fd, mode="rb") as src_file:
+    with (
+        _open_without_symlinks(source) as fd,
+        os.fdopen(fd, mode="rb", closefd=False) as src_file,
+    ):
         source_stat = os.fstat(src_file.fileno())
         if not stat.S_ISREG(source_stat.st_mode):
             msg = f"Expected '{source}' to be a regular file"

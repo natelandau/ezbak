@@ -20,6 +20,7 @@ from ezbak.sources import SOURCE_PATH_SYMLINK_REFUSED
 from ezbak.sqlite import (
     SQLITE_HOT_JOURNAL_CHANGED,
     SQLITE_SNAPSHOT_EXCEEDS_FREE_SPACE,
+    SQLITE_SOURCE_REPLACED,
     SQLITE_SUPER_JOURNAL_REFUSED,
     SQLITE_VERIFY_TIMED_OUT,
     SQLITE_WORKER_OUTPUT_REJECTED,
@@ -417,6 +418,99 @@ def test_snapshot_database_refuses_a_path_through_a_symlinked_directory(tmp_path
     # Then the snapshot is refused
     with pytest.raises(SqliteSnapshotError, match=SOURCE_PATH_SYMLINK_REFUSED):
         snapshot_database(tmp_path / "data" / "app.db", dest=tmp_path / "snap" / "app.db")
+
+
+def test_snapshot_database_refuses_a_database_swapped_for_a_symlink_before_the_open(
+    tmp_path, monkeypatch
+):
+    """Verify a database replaced by a symlink after the path check is not copied.
+
+    SQLite opens the database by path and follows a symlink, so the service can swap the file
+    between ezbak's check of the path and SQLite's open of it.
+    """
+    # Given a database that the service swaps for a symlink to another database just before
+    # SQLite opens it
+    source = tmp_path / "data" / "app.db"
+    make_db(source, rows=3, wal=False)
+    make_db(tmp_path / "elsewhere.db", rows=7, wal=False)
+    connect = sqlite3.connect
+
+    def swap_then_connect(
+        database: str | Path, *, timeout: float = 5.0, uri: bool = False
+    ) -> sqlite3.Connection:
+        if uri and not source.is_symlink():
+            source.unlink()
+            source.symlink_to(tmp_path / "elsewhere.db")
+        return connect(database=database, timeout=timeout, uri=uri)
+
+    monkeypatch.setattr(target=ezbak_sqlite.sqlite3, name="connect", value=swap_then_connect)
+
+    # When snapshotting it
+    # Then the snapshot is refused
+    with pytest.raises(SqliteSnapshotError, match=SQLITE_SOURCE_REPLACED):
+        snapshot_database(source, dest=tmp_path / "snap" / "app.db")
+
+
+@pytest.mark.parametrize(
+    argnames=("copy_step", "hot_journal"),
+    argvalues=[("_copy_read_only", False), ("_copy_rolling_back_hot_journal", True)],
+    ids=["read-only", "hot-journal"],
+)
+def test_snapshot_database_refuses_a_directory_swapped_for_a_symlink_after_the_path_check(
+    tmp_path, monkeypatch, copy_step, hot_journal
+):
+    """Verify a directory above the database swapped for a symlink cannot redirect the copy.
+
+    The copy reaches the database by path after ezbak checked that path, so the service can
+    replace a directory above it in between.
+    """
+    # Given a database whose directory the service swaps for a symlink to another directory
+    # just before ezbak copies it
+    source = tmp_path / "data" / "app.db"
+    make_db(source, rows=3, wal=False)
+    elsewhere = tmp_path / "elsewhere" / "app.db"
+    make_db(elsewhere, rows=7, wal=False)
+    if hot_journal:
+        _write_hot_journal(source, super_journal=None)
+        _write_hot_journal(elsewhere, super_journal=None)
+    copy = getattr(ezbak_sqlite, copy_step)
+
+    def swap_then_copy(path: Path, *, dest: Path) -> None:
+        if not source.parent.is_symlink():
+            source.parent.rename(tmp_path / "moved")
+            source.parent.symlink_to(elsewhere.parent)
+        copy(path, dest=dest)
+
+    monkeypatch.setattr(target=ezbak_sqlite, name=copy_step, value=swap_then_copy)
+
+    # When snapshotting it
+    # Then the snapshot is refused
+    with pytest.raises(SqliteSnapshotError, match=SOURCE_PATH_SYMLINK_REFUSED):
+        snapshot_database(source, dest=tmp_path / "snap" / "app.db")
+
+
+@pytest.mark.parametrize(argnames="sidecar", argvalues=["-wal", "-shm"])
+def test_snapshot_database_refuses_a_symlinked_wal_sidecar(tmp_path, sidecar):
+    """Verify a WAL sidecar that is a symlink is neither read nor written through.
+
+    ezbak relies on SQLite refusing these symlinks, so this pins that behavior across SQLite
+    versions.
+    """
+    # Given a WAL database whose sidecar is a symlink to an unrelated file
+    source = tmp_path / "data" / "app.db"
+    make_db(source, rows=3, wal=True)
+    victim = tmp_path / "victim.txt"
+    victim.write_bytes(b"keep" * 1024)
+    source.with_name(source.name + sidecar).symlink_to(victim)
+
+    # When snapshotting it
+    # Then SQLite refuses to open the sidecar and the linked file is untouched
+    with pytest.raises(SqliteSnapshotError) as excinfo:
+        snapshot_database(source, dest=tmp_path / "snap" / "app.db")
+    cause = excinfo.value.__cause__
+    assert isinstance(cause, sqlite3.Error)
+    assert cause.sqlite_errorcode & 0xFF == sqlite3.SQLITE_CANTOPEN
+    assert victim.read_bytes() == b"keep" * 1024
 
 
 @pytest.fixture
