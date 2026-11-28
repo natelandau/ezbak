@@ -110,6 +110,21 @@ def _remove_path(path: Path) -> None:
         path.unlink()
 
 
+def _remove_staged_path(path: Path) -> None:
+    """Remove a staged archive or snapshot directory, logging instead of raising on failure.
+
+    Staging lives in a temp directory that lasts as long as the EZBak instance, so anything
+    left there outlives the run. A failed removal is logged rather than raised so it never
+    replaces the run's own outcome.
+    """
+    try:
+        _remove_path(path)
+    except OSError as e:
+        logger.warning(f"Failed to remove staged path {path}: {e}")
+        # rmtree stops at the first error, so sweep again to drop every entry still removable
+        shutil.rmtree(path, ignore_errors=True)
+
+
 def _fail_restore(msg: str, cause: Exception | None = None) -> NoReturn:
     """Log `msg` at error level and raise RestoreFailedError, chaining `cause` when given.
 
@@ -669,6 +684,7 @@ class EZBak:
         # snapshot must not survive the run that created it.
         snapshot_dir = self.tmp_dir / f"sqlite-{new_uid(bits=24)}"
         source_paths = [source.path for source in sources]
+        archive_created = False
         try:
             # Expanded per run, not at configuration time: a cron sidecar lives for weeks, and
             # a set frozen at startup would silently miss every database created afterwards.
@@ -692,6 +708,7 @@ class EZBak:
             checksum = self._write_archive(
                 temp_tarfile, sources=sources, snapshots=snapshots, excluded_paths=excluded_paths
             )
+            archive_created = True
         except (tarfile.TarError, OSError, SqliteSnapshotError, ValueError) as e:
             # Fail the whole backup loudly rather than write a partial archive: an
             # unreadable directory, a file that vanished mid-walk, or a database that could
@@ -702,8 +719,9 @@ class EZBak:
             logger.error(f"Failed to create backup: {e}")
             return None
         finally:
-            if snapshot_dir.exists():
-                shutil.rmtree(snapshot_dir, ignore_errors=True)
+            _remove_staged_path(snapshot_dir)
+            if not archive_created:
+                _remove_staged_path(temp_tarfile)
 
         logger.trace(f"Created temporary tarfile: {temp_tarfile}")
         return temp_tarfile, checksum
@@ -1103,17 +1121,14 @@ class EZBak:
             tmp_backup, checksum = result
             if checksum is not None:
                 logger.trace(f"Computed checksum of staged archive: {checksum}")
-            created_backups, write_failures = self._write_to_backends(tmp_backup, checksum)
-
             try:
-                tmp_backup.unlink()
-            except FileNotFoundError:
-                logger.warning(f"FileNotFoundError attempting to unlink: {tmp_backup}")
-            else:
-                logger.debug(f"Deleted tmp backup: {tmp_backup}")
-
-            logger.trace("Require storage location re-index on next call")
-            self.rebuild_storage_locations = True
+                created_backups, write_failures = self._write_to_backends(tmp_backup, checksum)
+            finally:
+                _remove_staged_path(tmp_backup)
+                # Writing indexes the storage locations, so even a write that raised partway
+                # may have added backups the cached index does not hold.
+                logger.trace("Require storage location re-index on next call")
+                self.rebuild_storage_locations = True
 
             # A storage location that was requested but unusable (bad creds) or that failed
             # mid-write must fail the run loudly. Raise only after writing to healthy
