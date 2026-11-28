@@ -10,7 +10,7 @@ import pytest
 import time_machine
 
 from ezbak import ezbak
-from ezbak.checksums import sidecar_name
+from ezbak.checksums import MAX_SIDECAR_BYTES, sidecar_name
 from ezbak.constants import DEFAULT_DATE_FORMAT
 from ezbak.exceptions import RestoreFailedError, StorageWriteError
 from ezbak.naming import build_backup_name
@@ -278,6 +278,20 @@ def test_index_skips_symlinked_archives(filesystem, tmp_path):
     assert names == ["test-20250101T000000.tgz"]
 
 
+def test_index_skips_set_subdirectory_linked_outside_storage(filesystem, tmp_path):
+    """Verify a set subdirectory replaced by a symlink to outside storage yields no backups."""
+    # Given a set name with a subdirectory that is a symlink to a directory outside storage
+    src_dir, dest1, _ = filesystem
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    seed_backups(outside, ["app-20991231T000000.tgz"])
+    (dest1 / "sub").symlink_to(outside)
+    app = ezbak(name="sub/app", source_paths=[src_dir], storage_paths=[dest1])
+
+    # When listing backups, then the archive behind the link is not a backup
+    assert app.list_backups() == []
+
+
 def test_restore_refuses_archive_swapped_for_symlink(filesystem, tmp_path, restore_dir):
     """Verify a restore fails when the indexed archive becomes a symlink before it is read."""
     # Given an indexed backup whose file is then replaced by a link to an outside archive
@@ -297,10 +311,11 @@ def test_restore_refuses_archive_swapped_for_symlink(filesystem, tmp_path, resto
     assert not (restore_dir / SEEDED_MARKER).exists()
 
 
-@pytest.mark.parametrize("planted", ["symlink", "fifo"])
-def test_sidecar_read_ignores_non_regular_file(filesystem, tmp_path, planted):
-    """Verify a sidecar that is a symlink or FIFO is treated as unreadable, not followed or awaited."""
-    # Given a backup whose sidecar name is a symlink to a valid sidecar, or a FIFO
+@pytest.mark.parametrize("planted", ["symlink", "fifo", "oversized"])
+def test_sidecar_read_ignores_unusable_sidecar(filesystem, tmp_path, planted):
+    """Verify a symlinked, FIFO, or oversized sidecar is treated as unreadable, never followed, awaited, or buffered."""
+    # Given a backup whose sidecar name is a symlink to a valid sidecar, a FIFO, or a regular
+    # file that starts with a valid digest but is larger than any real sidecar
     src_dir, dest1, _ = filesystem
     seed_backups(dest1, ["test-20250101T000000.tgz"])
     sidecar = dest1 / sidecar_name("test-20250101T000000.tgz")
@@ -308,8 +323,10 @@ def test_sidecar_read_ignores_non_regular_file(filesystem, tmp_path, planted):
         elsewhere = tmp_path / "elsewhere.sha256"
         elsewhere.write_text(f"{'0' * 64}  test-20250101T000000.tgz\n")
         sidecar.symlink_to(elsewhere)
-    else:
+    elif planted == "fifo":
         os.mkfifo(sidecar)
+    else:
+        sidecar.write_text(f"{'0' * 64}  {'x' * MAX_SIDECAR_BYTES}\n")
     app = ezbak(name="test", source_paths=[src_dir], storage_paths=[dest1])
     (backup,) = app.list_backups()
 

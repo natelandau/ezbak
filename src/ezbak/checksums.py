@@ -11,6 +11,14 @@ from ezbak.constants import CHECKSUM_EXTENSION
 # Read archives in 64 KiB blocks so a multi-gigabyte file is never held in memory.
 _CHUNK_SIZE = 65536
 _DIGEST_LEN = 64
+# A sidecar is a digest, two spaces, an archive filename of at most 255 bytes, and a
+# newline. The cap leaves room for that and keeps a planted multi-gigabyte file at the
+# sidecar name from being read into memory.
+MAX_SIDECAR_BYTES = 1024
+
+
+class SidecarTooLargeError(ValueError):
+    """Raised when a checksum sidecar holds more bytes than any real sidecar can."""
 
 
 class _Hasher(Protocol):
@@ -125,6 +133,27 @@ def format_sidecar(digest: str, archive_name: str) -> str:
         str: A single sha256sum line ending in a newline.
     """
     return f"{digest}  {archive_name}\n"
+
+
+def decode_sidecar(raw: bytes) -> str:
+    """Decode sidecar bytes that a backend read with a limit of MAX_SIDECAR_BYTES + 1.
+
+    Backends read one byte past the cap so an oversized sidecar is detected rather than
+    silently cut short, then call this so every backend rejects it the same way.
+
+    Args:
+        raw (bytes): At most MAX_SIDECAR_BYTES + 1 bytes from the start of the sidecar.
+
+    Returns:
+        str: The sidecar content.
+
+    Raises:
+        SidecarTooLargeError: If `raw` is longer than MAX_SIDECAR_BYTES.
+    """
+    if len(raw) > MAX_SIDECAR_BYTES:
+        msg = f"Checksum sidecar is larger than the {MAX_SIDECAR_BYTES}-byte limit"
+        raise SidecarTooLargeError(msg)
+    return raw.decode()
 
 
 def parse_sidecar(content: str) -> str | None:

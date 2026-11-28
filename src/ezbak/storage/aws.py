@@ -1,5 +1,6 @@
 """AWS service class for managing S3 bucket operations."""
 
+from contextlib import closing
 from pathlib import Path
 
 import boto3
@@ -250,24 +251,28 @@ class AWSService:
         logger.trace(f"S3: Downloaded '{full_key}' to '{destination}'")
         return destination
 
-    def get_object_content(self, key: str) -> str:
-        """Return a small object's body as text, without staging it on disk.
+    def get_object_content(self, key: str, *, max_bytes: int) -> bytes:
+        """Return the start of a small object's body, without staging it on disk.
 
         Use for tiny objects like checksum sidecars, where a download-to-file
-        round trip buys nothing. The method automatically handles bucket path
-        prefixes.
+        round trip buys nothing. Reading stops at `max_bytes`, so an object far
+        larger than expected cannot exhaust memory. The method automatically
+        handles bucket path prefixes.
 
         Args:
             key (str): The object name to read, relative to bucket_path.
+            max_bytes (int): The most bytes to read from the body.
 
         Returns:
-            str: The object body decoded as UTF-8. Botocore errors from the read and
-                UnicodeDecodeError from the decode propagate to the caller.
+            bytes: Up to `max_bytes` bytes of the object body. Botocore errors from
+                the read propagate to the caller.
         """
         full_key = self.build_full_key(key)
         logger.trace(f"S3: Attempting to read '{full_key}'")
         response = self.s3.get_object(Bucket=self.bucket, Key=full_key)
-        content = response["Body"].read().decode()
+        # Closing drops the rest of an oversized body instead of leaving it on the connection.
+        with closing(response["Body"]) as body:
+            content = body.read(max_bytes)
         logger.trace(f"S3: Read '{full_key}' ({len(content)} bytes)")
         return content
 

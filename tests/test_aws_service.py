@@ -265,7 +265,9 @@ def test_upload_object_round_trips_via_get(s3_bucket: str, tmp_path: Path) -> No
     dest = tmp_path / "out.txt"
     svc.get_object(key="a.txt", destination=dest)
     assert dest.read_text() == "hello"
-    assert svc.get_object_content(key="a.txt") == "hello"
+    assert svc.get_object_content(key="a.txt", max_bytes=1024) == b"hello"
+    # and a content read stops at its byte limit
+    assert svc.get_object_content(key="a.txt", max_bytes=2) == b"he"
 
 
 def test_delete_object(s3_bucket: str, tmp_path: Path) -> None:
