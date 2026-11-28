@@ -44,6 +44,15 @@ _REPLACED_ERRNOS = frozenset(
 )
 # Warning logged, followed by the path, for each FIFO, socket, or device node left out
 SKIPPED_SPECIAL_FILE_WARNING = "Skip backup of special file"
+# Warning logged, followed by the path, for a file whose apparent size far exceeds the disk
+# space it occupies. The backup reads holes as zeros, so reading such a file takes as long as
+# reading a dense file of its apparent size.
+SPARSE_FILE_WARNING = "Backing up a sparse file at its full apparent size"
+# A file counts as sparse when its apparent size is at least this many times its allocated
+# size and larger by at least the given number of bytes. The ratio is high because ZFS reports
+# compressed allocation, so a compressible file there looks a few times sparser than it is.
+_SPARSE_SIZE_RATIO = 16
+_SPARSE_MIN_UNALLOCATED_BYTES = 1024**3
 
 
 @dataclass(frozen=True)
@@ -176,6 +185,25 @@ def open_source(path: Path) -> Generator[SourceHandle]:
         )
 
 
+def _warn_if_sparse(file_stat: os.stat_result, *, path: Path) -> None:
+    """Warn that a file is mostly holes, so an operator can see why a backup is slow or large.
+
+    Args:
+        file_stat (os.stat_result): The file's metadata.
+        path (Path): The file's path, named in the warning.
+    """
+    allocated = file_stat.st_blocks * 512
+    apparent = file_stat.st_size
+    if (
+        apparent >= _SPARSE_SIZE_RATIO * allocated
+        and apparent - allocated >= _SPARSE_MIN_UNALLOCATED_BYTES
+    ):
+        logger.warning(
+            f"{SPARSE_FILE_WARNING}: {path} "
+            f"({apparent} bytes apparent, {allocated} bytes allocated)"
+        )
+
+
 def _add_from_descriptor(
     tar: tarfile.TarFile, *, fd: int, path: Path, arcname: str
 ) -> tarfile.TarInfo | None:
@@ -192,6 +220,9 @@ def _add_from_descriptor(
         return None
     logger.trace("Add to tar: {}", arcname)
     if tarinfo.isreg():
+        # Only a file this large can qualify, which spares a second fstat for every other file.
+        if tarinfo.size >= _SPARSE_MIN_UNALLOCATED_BYTES:
+            _warn_if_sparse(os.fstat(fd), path=path)
         with open(fd, "rb", closefd=False) as fileobj:
             tar.addfile(tarinfo, fileobj)
     else:

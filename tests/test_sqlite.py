@@ -10,6 +10,7 @@ import textwrap
 from collections.abc import Callable
 from contextlib import closing
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -18,6 +19,7 @@ from ezbak.exceptions import SqliteSnapshotError
 from ezbak.sources import SOURCE_PATH_SYMLINK_REFUSED
 from ezbak.sqlite import (
     SQLITE_HOT_JOURNAL_CHANGED,
+    SQLITE_SNAPSHOT_EXCEEDS_FREE_SPACE,
     SQLITE_SUPER_JOURNAL_REFUSED,
     SQLITE_VERIFY_TIMED_OUT,
     SQLITE_WORKER_OUTPUT_REJECTED,
@@ -601,21 +603,62 @@ def test_snapshot_database_preserves_the_source_permissions(tmp_path):
     assert stat.S_IMODE(dest.stat().st_mode) == 0o600
 
 
-def test_snapshot_database_fails_when_the_lock_wait_times_out(tmp_path, monkeypatch):
-    """Verify a database that cannot be locked fails instead of waiting forever.
+@pytest.mark.parametrize("locked", ["source", "destination"])
+def test_snapshot_database_fails_when_the_lock_wait_times_out(tmp_path, monkeypatch, locked):
+    """Verify a lock another process holds fails the snapshot instead of waiting forever.
 
-    `Connection.backup()` retries SQLITE_BUSY with no bound of its own, so one long write
-    transaction would otherwise wedge a scheduled backup indefinitely.
+    One long write transaction would otherwise wedge a scheduled backup indefinitely.
     """
-    # Given a database and a lock wait that has already expired
+    # Given rollback-mode databases, one of which another connection holds an exclusive lock on
     source = tmp_path / "live.db"
-    make_db(source, rows=3)
-    monkeypatch.setattr(target=ezbak_sqlite, name="SQLITE_BACKUP_LOCK_TIMEOUT_SECONDS", value=-1.0)
+    make_db(source, rows=3, wal=False)
+    dest = tmp_path / "snap" / "live.db"
+    make_db(dest, rows=1, wal=False)
+    monkeypatch.setattr(target=ezbak_sqlite, name="SQLITE_BACKUP_LOCK_TIMEOUT_SECONDS", value=0.1)
+    locked_path = source if locked == "source" else dest
+    with closing(sqlite3.connect(locked_path, isolation_level=None)) as writer:
+        writer.execute("BEGIN EXCLUSIVE")
+
+        # When snapshotting it
+        # Then the wait is abandoned and reported as a snapshot failure
+        with pytest.raises(SqliteSnapshotError, match=SQLITE_WRITE_LOCK_HELD):
+            snapshot_database(source, dest=dest)
+
+
+def _make_stale_header_sparse_db(path: Path, *, apparent_size: int) -> None:
+    """Build a database that SQLite reads at `apparent_size` while it occupies a few blocks.
+
+    Extending the file leaves a hole, and a header whose change counter disagrees with its
+    version-valid-for number makes SQLite ignore the header's page count and use the file size.
+    """
+    make_db(path, rows=3, wal=False)
+    os.truncate(path=path, length=apparent_size)
+    with path.open("r+b") as f:
+        f.seek(24)
+        f.write(struct.pack(">I", 0x99))
+
+
+@pytest.mark.parametrize("hot_journal", [False, True], ids=["read-only", "hot-journal"])
+def test_snapshot_database_refuses_a_copy_larger_than_free_space(
+    tmp_path, monkeypatch, hot_journal
+):
+    """Verify a sparse database cannot fill staging by expanding its holes into the snapshot."""
+    # Given a sparse database far larger than the staging filesystem's free space
+    free = 16 * 1024 * 1024
+    source = tmp_path / "data" / "app.db"
+    _make_stale_header_sparse_db(source, apparent_size=16 * free)
+    if hot_journal:
+        _write_hot_journal(source, super_journal=None)
+    monkeypatch.setattr(
+        target=ezbak_sqlite.shutil, name="disk_usage", value=lambda _: SimpleNamespace(free=free)
+    )
+    dest = tmp_path / "snap" / "app.db"
 
     # When snapshotting it
-    # Then the wait is abandoned and reported as a snapshot failure
-    with pytest.raises(SqliteSnapshotError, match=SQLITE_WRITE_LOCK_HELD):
-        snapshot_database(source, dest=tmp_path / "snap" / "live.db")
+    # Then the copy is refused before any of it is written
+    with pytest.raises(SqliteSnapshotError, match=SQLITE_SNAPSHOT_EXCEEDS_FREE_SPACE):
+        snapshot_database(source, dest=dest)
+    assert not dest.exists() or dest.stat().st_size == 0
 
 
 # Takes milliseconds per evaluation, so a few hundred rows hold an integrity check for seconds.
@@ -732,12 +775,14 @@ def test_snapshot_database_reports_sqlite_out_of_memory(tmp_path, monkeypatch, s
     dest = tmp_path / "snap" / "live.db"
     real_connect = sqlite3.connect
 
-    def connect_out_of_memory(database: str | Path, *, uri: bool = False) -> sqlite3.Connection:
+    def connect_out_of_memory(
+        database: str | Path, *, uri: bool = False, timeout: float = 5.0
+    ) -> sqlite3.Connection:
         # The copy opens the source by URI; verification reopens the snapshot once it exists.
         is_verify = Path(database) == dest and dest.exists()
         if (stage == "copy" and uri) or (stage == "verify" and is_verify):
             raise MemoryError
-        return real_connect(database, uri=uri)
+        return real_connect(database, uri=uri, timeout=timeout)
 
     monkeypatch.setattr(target=sqlite3, name="connect", value=connect_out_of_memory)
 

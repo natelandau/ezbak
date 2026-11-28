@@ -16,12 +16,17 @@ import pytest
 import time_machine
 
 from ezbak import ezbak
+from ezbak import sources as ezbak_sources
 from ezbak.backup import Backup, StorageLocation
 from ezbak.checksums import format_sidecar, sidecar_name
 from ezbak.constants import DEFAULT_DATE_FORMAT, RestoreOutcome
 from ezbak.core import EZBak
 from ezbak.exceptions import ConfigurationError, RestoreFailedError
-from ezbak.sources import SKIPPED_SPECIAL_FILE_WARNING, SOURCE_PATH_SYMLINK_REFUSED
+from ezbak.sources import (
+    SKIPPED_SPECIAL_FILE_WARNING,
+    SOURCE_PATH_SYMLINK_REFUSED,
+    SPARSE_FILE_WARNING,
+)
 from ezbak.storage.local import LocalBackend
 from tests.helpers import (
     LEGACY_BACKUP_NAMES,
@@ -821,6 +826,36 @@ def _make_fifo(name: str) -> None:
 def _make_socket(name: str) -> None:
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
         sock.bind(name)
+
+
+@pytest.mark.parametrize(
+    argnames=("apparent_size", "warned"),
+    argvalues=[
+        pytest.param(64 * 1024 * 1024, True, id="sparse"),
+        pytest.param(0, False, id="dense"),
+    ],
+)
+def test_backup_warns_about_sparse_files(tmp_path, monkeypatch, apparent_size, warned):
+    """Verify a file that is mostly holes is named, since the backup reads it at full size."""
+    # Given a source file of a few written bytes, extended with a hole to `apparent_size`
+    monkeypatch.setattr(target=ezbak_sources, name="_SPARSE_MIN_UNALLOCATED_BYTES", value=1)
+    src_dir = tmp_path / "src"
+    src_dir.mkdir()
+    data = src_dir / "data.bin"
+    data.write_bytes(b"payload")
+    if apparent_size:
+        os.truncate(path=data, length=apparent_size)
+    dest = tmp_path / "dest"
+    dest.mkdir()
+    log_file = tmp_path / "ezbak.log"
+    app = ezbak(name="test", source_paths=[src_dir], storage_paths=[dest], log_file=log_file)
+
+    # When backing it up
+    backups = app.create_backup()
+
+    # Then only the sparse file is reported
+    assert len(backups) == 1
+    assert (f"{SPARSE_FILE_WARNING}: {data}" in log_file.read_text()) is warned
 
 
 @pytest.mark.parametrize("make_special", [_make_fifo, _make_socket], ids=["fifo", "socket"])
