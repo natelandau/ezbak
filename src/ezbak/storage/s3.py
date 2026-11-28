@@ -24,6 +24,9 @@ _S3_DELETE_BATCH_LIMIT = 1000
 # and those subclass Boto3Error, not BotoCoreError.
 _S3_ERRORS = (Boto3Error, BotoCoreError, ClientError)
 
+# A denied GET surfaces "AccessDenied"; a denied HEAD, which has no body, a bare "403".
+_ACCESS_DENIED_CODES = frozenset({"403", "AccessDenied"})
+
 
 class S3Backend(StorageBackend):
     """Back up to and manage archives in an S3 bucket."""
@@ -249,13 +252,40 @@ class S3Backend(StorageBackend):
             # A failed transfer can leave a partial file behind; the caller never
             # receives the path on this branch, so reclaim it here.
             tmp_file.unlink(missing_ok=True)
-            if isinstance(e, ClientError) and is_missing_object_error(e):
+            if self._is_absent_object(error=e, name=backup.name):
                 logger.error(f"Backup file does not exist in S3: {backup.name}")
                 return None
             msg = f"S3 download failed for '{backup.name}': {e}"
             logger.error(msg)
             raise StorageReadError(msg) from e
         return tmp_file
+
+    def _is_absent_object(self, *, error: Exception, name: str) -> bool:
+        """Report whether a failed read means the object does not exist.
+
+        A policy that grants `s3:ListBucket` only under an `s3:prefix` condition makes S3
+        answer a read of a missing key with 403 instead of 404, because the read carries
+        no `s3:prefix`. A prefixed listing, which that policy allows, tells the two apart.
+
+        Args:
+            error (Exception): The error the read raised.
+            name (str): The object name that was read, relative to bucket_path.
+
+        Returns:
+            bool: True when the object is confirmed absent.
+        """
+        if not isinstance(error, ClientError):
+            return False
+        if is_missing_object_error(error):
+            return True
+        if error.response.get("Error", {}).get("Code") not in _ACCESS_DENIED_CODES:
+            return False
+        try:
+            return name not in self.aws_service.list_objects(prefix=name)
+        except _S3_ERRORS as list_error:
+            # The caller reports the original read error, which is the one that matters
+            logger.debug(f"Could not list '{name}' to check whether it exists: {list_error}")
+            return False
 
     def cleanup_restore_artifact(self, path: Path) -> None:  # ruff:ignore[no-self-use]
         """Delete the downloaded archive copy staged by `prepare_for_restore`.
@@ -290,7 +320,7 @@ class S3Backend(StorageBackend):
         try:
             return self.aws_service.get_object_content(key=sidecar)
         except (UnicodeDecodeError, *_S3_ERRORS) as e:
-            if isinstance(e, ClientError) and is_missing_object_error(e):
+            if self._is_absent_object(error=e, name=sidecar):
                 logger.trace(f"No checksum sidecar object '{sidecar}'")
             else:
                 logger.warning(f"Could not read checksum sidecar for '{backup.name}': {e}")

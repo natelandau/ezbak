@@ -170,13 +170,17 @@ def test_s3_write_failure_raises_storage_write_error(
     ],
 )
 def test_s3_download_failure_raises_storage_read_error(
-    make_s3_app: Callable[..., EZBak], mocker: MockerFixture, error: Exception
+    s3_bucket: str, make_s3_app: Callable[..., EZBak], mocker: MockerFixture, error: Exception
 ) -> None:
     """Verify a failed download becomes a StorageReadError and leaves no partial file behind."""
-    # Given an S3-only app whose download writes a partial file and then fails
+    # Given a stored backup and an S3-only app whose download writes a partial file and
+    # then fails
+    backup = Backup(name="test-20240609T000000.tgz", storage_type=StorageType.AWS)
+    boto3.client("s3", region_name="us-east-1").put_object(
+        Bucket=s3_bucket, Key=backup.name, Body=b"archive"
+    )
     app = make_s3_app()
     backend = s3_backend(app)
-    backup = Backup(name="test-20240609T000000.tgz", storage_type=StorageType.AWS)
 
     def _partial_download(*, key: str, destination: Path) -> Path:
         destination.write_bytes(b"partial")

@@ -79,11 +79,15 @@ def test_s3_restore_removes_downloaded_archive(
     assert list(app.tmp_dir.iterdir()) == []
 
 
+@pytest.mark.parametrize("policy", ["open", "per-set"])
 def test_s3_prepare_for_restore_missing_object_returns_none(
-    make_s3_app: Callable[..., EZBak],
+    make_s3_app: Callable[..., EZBak], mocker: MockerFixture, policy: str
 ) -> None:
     """Verify preparing a restore for an object absent from the bucket returns None."""
-    # Given: an S3 app and a backup whose object was never uploaded
+    # Given: an S3 app and a backup whose object was never uploaded, under a policy that
+    # reports a missing key as 404 or, for the per-set policy, as 403
+    if policy == "per-set":
+        _enforce_per_set_policy(mocker=mocker, key_prefix="test-")
     app = make_s3_app()
     backend = app.backends[0]
     backup = Backup(name="test-20240609T000000.tgz", storage_type=StorageType.AWS)
@@ -93,14 +97,20 @@ def test_s3_prepare_for_restore_missing_object_returns_none(
     assert backend.prepare_for_restore(backup) is None
 
 
+@pytest.mark.parametrize("policy", ["open", "per-set"])
 def test_s3_restore_missing_sidecar_warns_and_succeeds(
     s3_bucket: str,
     make_s3_app: Callable[..., EZBak],
     restore_dir: Path,
     capsys: pytest.CaptureFixture[str],
+    mocker: MockerFixture,
+    policy: str,
 ) -> None:
     """Verify an S3 restore proceeds with a warning when the sidecar object is absent."""
-    # Given: a stored backup whose sidecar object has been removed
+    # Given: a stored backup whose sidecar object has been removed, under a policy that
+    # reports a missing key as 404 or, for the per-set policy, as 403
+    if policy == "per-set":
+        _enforce_per_set_policy(mocker=mocker, key_prefix="test-")
     app = make_s3_app()
     backup = app.create_backup()[0]
     client = boto3.client("s3", region_name="us-east-1")
@@ -109,9 +119,11 @@ def test_s3_restore_missing_sidecar_warns_and_succeeds(
     # When: restoring the backup
     assert app.restore_backup(restore_path=restore_dir) is RestoreOutcome.RESTORED
 
-    # Then: the restore succeeded and warned about the missing sidecar
+    # Then: the restore succeeded and warned only that the sidecar is missing, not that
+    # reading it failed
     output = capsys.readouterr().err
     assert "No checksum sidecar" in output
+    assert "Could not read checksum sidecar" not in output
     assert (restore_dir / "src" / "foo.txt").exists()
 
 
@@ -389,14 +401,22 @@ def test_list_objects_propagates_client_error(s3_bucket: str, mocker) -> None:
         svc.list_objects()
 
 
-def _enforce_per_set_policy(mocker: MockerFixture, key_prefix: str) -> None:
+def _enforce_per_set_policy(mocker: MockerFixture, *, key_prefix: str) -> None:
     """Make every S3 client deny calls a per-set IAM policy on `key_prefix` would deny.
 
     moto never fills the `s3:prefix` condition key, so its own IAM enforcement cannot
     model a prefix-conditioned `s3:ListBucket` grant. This hook mirrors the documented
     policy instead: a listing passes only with a `Prefix` under `key_prefix`, an object
     call only with keys under it, and every other call (HeadBucket included) is denied.
+    A read of a missing key is denied too, as S3 does for a caller whose `s3:ListBucket`
+    grant does not apply to that read.
     """
+    # Built before the patch, so it keeps an unrestricted view of the bucket
+    inspector = boto3.session.Session().client("s3", region_name="us-east-1")
+
+    def _is_missing(*, bucket: str, key: str) -> bool:
+        listing = inspector.list_objects_v2(Bucket=bucket, Prefix=key)
+        return key not in {obj["Key"] for obj in listing.get("Contents", [])}
 
     def _check(params: dict[str, Any], model: OperationModel, **_: Any) -> None:  # ruff:ignore[any-type]
         if model.name == "ListObjectsV2":
@@ -405,17 +425,25 @@ def _enforce_per_set_policy(mocker: MockerFixture, key_prefix: str) -> None:
             allowed = all(obj["Key"].startswith(key_prefix) for obj in params["Delete"]["Objects"])
         else:
             allowed = params.get("Key", "").startswith(key_prefix)
+            if allowed and model.name in {"GetObject", "HeadObject"}:
+                allowed = not _is_missing(bucket=params["Bucket"], key=params["Key"])
         if not allowed:
-            raise access_denied(model.name)
+            # A HEAD response has no body, so S3 reports its denial as a bare "403"
+            code = "403" if model.name == "HeadObject" else "AccessDenied"
+            raise ClientError(
+                error_response={"Error": {"Code": code, "Message": "denied"}},
+                operation_name=model.name,
+            )
 
     class _PolicySession(boto3.session.Session):
         def client(self, *args: Any, **kwargs: Any) -> Any:  # ruff:ignore[any-type]
             client = super().client(*args, **kwargs)
-            client.meta.events.register("provide-client-params.s3.*", _check)
+            client.meta.events.register(event_name="provide-client-params.s3.*", handler=_check)
             return client
 
-    # Patched where AWSService looks it up, so the test's own bucket inspection is unaffected
-    mocker.patch("ezbak.storage.aws.boto3.Session", _PolicySession)
+    # This replaces boto3.Session everywhere. boto3.client() in the test keeps working
+    # because the s3_bucket fixture already created boto3's default session.
+    mocker.patch("ezbak.storage.aws.boto3.Session", new=_PolicySession)
 
 
 def test_per_set_policy_supports_backup_prune_and_restore(
@@ -426,7 +454,7 @@ def test_per_set_policy_supports_backup_prune_and_restore(
 ) -> None:
     """Verify ezbak works under the documented per-set policy, which denies HeadBucket."""
     # Given: S3 access limited to the keys of set "test" under prefix "hosts/web01"
-    _enforce_per_set_policy(mocker, key_prefix="hosts/web01/test-")
+    _enforce_per_set_policy(mocker=mocker, key_prefix="hosts/web01/test-")
 
     # When: building the app, backing up twice, pruning to one, and restoring
     app = make_s3_app(aws_s3_bucket_prefix="hosts/web01", keep_last=1)
