@@ -148,7 +148,8 @@ to `0`, marks nothing. See [Retention policies](../concepts/retention.md).
 
 `restore_date` selects the newest backup at or before a point in time.
 `clean_before_restore` empties the target as part of the restore, after a
-successful extract, and it refuses to target a storage location.
+successful extract. A restore path that is, or contains, a storage location
+fails, with or without `clean_before_restore`.
 
 `skip_if_no_backup` turns a missing backup into a clean no-op instead of a
 failure. It applies only when the storage location is readable and genuinely

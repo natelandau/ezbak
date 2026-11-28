@@ -204,7 +204,7 @@ classDiagram
 
 | Exception | Raised when |
 | --- | --- |
-| `ConfigurationError` | A path or another precondition is invalid: no sources, a source that does not exist, an unusable restore path. |
+| `ConfigurationError` | A path or another precondition is invalid: no sources, a source that does not exist, a restore path that does not exist or that is, or contains, a storage location. |
 | `StorageInitError` | A storage location cannot be initialized: bad credentials, an unreachable bucket. |
 | `StorageWriteError` | A backend cannot write an archive. |
 | `StorageReadError` | A backend cannot read an archive back for a restore. |
