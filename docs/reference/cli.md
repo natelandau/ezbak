@@ -27,6 +27,8 @@ These apply to every command and come before the subcommand name.
 | `--s3-bucket-prefix` | | Key prefix within the bucket. | |
 | `--s3-region` | | AWS region. Defaults to the standard resolution of boto3. | |
 | `--s3-endpoint-url` | | Custom S3 endpoint for S3-compatible storage such as MinIO. | |
+| `--s3-sse` | | Server-side encryption for S3 uploads: `AES256` or `aws:kms`. | bucket default |
+| `--s3-sse-kms-key-id` | | KMS key ID, ARN, or alias for `--s3-sse aws:kms`. | AWS managed key |
 | `--log-file` | | Also write the logs to this file. | |
 | `--log-prefix` | | Prefix added to every log line. | |
 | `-v` / `-vv` | | Raise verbosity to `DEBUG` (`-v`) or `TRACE` (`-vv`). | `INFO` |

@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from enum import Enum
 from pathlib import Path
-from typing import TYPE_CHECKING, Annotated, Self, TypeVar, cast
+from typing import TYPE_CHECKING, Annotated, Literal, Self, TypeVar, cast
 
 from pydantic import BaseModel, BeforeValidator, Field, PrivateAttr, model_validator
 
@@ -66,6 +66,25 @@ def make_enum_coercer(
 
 
 coerce_log_level = make_enum_coercer(LogLevel, error_label="log level", transform=str.upper)
+
+S3ServerSideEncryption = Literal["AES256", "aws:kms"]
+
+
+def blank_to_none(value: object) -> object:
+    """Treat a blank setting as unset, so an empty entry in a .env template is not a value.
+
+    Pass any other value through unchanged, so pydantic reports a wrong type as a
+    validation error.
+
+    Args:
+        value (object): The raw setting.
+
+    Returns:
+        object: None for a blank or whitespace-only string, otherwise the value unchanged.
+    """
+    if isinstance(value, str) and not value.strip():
+        return None
+    return value
 
 
 def coerce_path_list(value: list[str] | str | None) -> list[Path]:
@@ -247,6 +266,10 @@ class BackupConfig(BaseModel):
     # AWS_REGION/AWS_DEFAULT_REGION/~/.aws/config, endpoint to the AWS default.
     aws_region: str | None = None
     aws_s3_endpoint_url: str | None = None
+    # None sends no encryption headers, so objects get the bucket's default encryption
+    aws_s3_sse: Annotated[S3ServerSideEncryption | None, BeforeValidator(blank_to_none)] = None
+    # None with aws:kms uses the AWS managed key (aws/s3)
+    aws_s3_sse_kms_key_id: Annotated[str | None, BeforeValidator(blank_to_none)] = None
 
     _cached_retention_policy: RetentionPolicyManager | None = PrivateAttr(default=None)
 
@@ -294,6 +317,13 @@ class BackupConfig(BaseModel):
 
         if not self.storage_paths and not self.aws_s3_bucket_name:
             msg = "No storage configured: set storage_paths and/or aws_s3_bucket_name"
+            raise ValueError(msg)
+
+        if self.aws_s3_sse_kms_key_id and self.aws_s3_sse != "aws:kms":
+            msg = (
+                f"aws_s3_sse_kms_key_id is set but aws_s3_sse is {self.aws_s3_sse!r}; "
+                "a KMS key ID requires aws_s3_sse='aws:kms'"
+            )
             raise ValueError(msg)
 
         if self.sqlite_paths:

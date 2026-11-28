@@ -8,6 +8,7 @@ from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
 from loguru import logger
 
+from ezbak.config import S3ServerSideEncryption
 from ezbak.exceptions import StorageInitError
 from ezbak.logging import escape_control_chars
 
@@ -41,6 +42,8 @@ class AWSService:
         bucket_path: str | None = None,
         region: str | None = None,
         endpoint_url: str | None = None,
+        server_side_encryption: S3ServerSideEncryption | None = None,
+        sse_kms_key_id: str | None = None,
     ) -> None:
         """Initialize the S3 client and validate that the bucket is reachable.
 
@@ -66,6 +69,11 @@ class AWSService:
                 (AWS_REGION/AWS_DEFAULT_REGION/~/.aws/config). Defaults to None.
             endpoint_url (str | None): Custom S3 endpoint for S3-compatible storage such
                 as MinIO. None uses the AWS default endpoint. Defaults to None.
+            server_side_encryption (S3ServerSideEncryption | None): Encryption every upload
+                requests. None sends no encryption headers, leaving objects to the bucket's
+                default encryption. Defaults to None.
+            sse_kms_key_id (str | None): KMS key for `aws:kms` uploads. None uses the AWS
+                managed key. Defaults to None.
 
         Raises:
             StorageInitError: If no bucket name is given, exactly one of the two
@@ -75,6 +83,12 @@ class AWSService:
 
         self.bucket_path = bucket_path or ""
         self.bucket = bucket_name
+        # Same keys for put_object kwargs and upload_file ExtraArgs
+        self._upload_args: dict[str, str] = {}
+        if server_side_encryption:
+            self._upload_args["ServerSideEncryption"] = server_side_encryption
+        if sse_kms_key_id:
+            self._upload_args["SSEKMSKeyId"] = sse_kms_key_id
 
         if not self.bucket:
             msg = "No S3 bucket name provided"
@@ -318,7 +332,9 @@ class AWSService:
             bool: True if upload succeeds. Botocore errors from the upload propagate to the caller.
         """
         full_name = self.build_full_key(name)
-        self.s3.put_object(Bucket=self.bucket, Key=full_name, Body=content.encode())
+        self.s3.put_object(
+            Bucket=self.bucket, Key=full_name, Body=content.encode(), **self._upload_args
+        )
         logger.trace(f"S3: Uploaded '{name}' to '{full_name}'")
         return True
 
@@ -337,7 +353,9 @@ class AWSService:
         """
         full_name = self.build_full_key(name)
 
-        self.s3.upload_file(Filename=file, Bucket=self.bucket, Key=full_name)
+        self.s3.upload_file(
+            Filename=file, Bucket=self.bucket, Key=full_name, ExtraArgs=self._upload_args
+        )
 
         logger.trace(f"S3: Uploaded '{name}' to '{full_name}'")
         return True

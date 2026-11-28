@@ -59,6 +59,7 @@ def test_backupconfig_does_not_read_env(monkeypatch):
             'sqlite3 /data/db ".backup /data/db.bak"',
         ),
         ({"EZBAK_HOOK_TIMEOUT": "30"}, "hook_timeout", 30),
+        ({"EZBAK_AWS_S3_SSE": ""}, "aws_s3_sse", None),
     ],
     ids=[
         "name",
@@ -70,6 +71,7 @@ def test_backupconfig_does_not_read_env(monkeypatch):
         "cron-jitter",
         "pre-backup-hook",
         "hook-timeout",
+        "blank-s3-sse",
     ],
 )
 def test_envconfig_reads_env(monkeypatch, env, field, expected):
@@ -246,3 +248,21 @@ def test_backupconfig_rejects_sqlite_paths(tmp_path, case: SqliteCase):
         BackupConfig(
             name="x", storage_paths=["/tmp"], source_paths=source_paths, sqlite_paths=sqlite_paths
         )
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        pytest.param({"aws_s3_sse": "aws:kms-dsse"}, id="unknown-algorithm"),
+        pytest.param({"aws_s3_sse_kms_key_id": "alias/ezbak"}, id="key-without-sse"),
+        pytest.param({"aws_s3_sse_kms_key_id": 5}, id="non-string-key"),
+        pytest.param(
+            {"aws_s3_sse": "AES256", "aws_s3_sse_kms_key_id": "alias/ezbak"},
+            id="key-with-aes256",
+        ),
+    ],
+)
+def test_invalid_s3_server_side_encryption_rejected(overrides):
+    """Verify an unknown algorithm or a KMS key without aws:kms fails config validation."""
+    with pytest.raises(ValidationError, match="aws_s3_sse"):
+        BackupConfig(name="test", aws_s3_bucket_name="my-bucket", **overrides)

@@ -13,6 +13,7 @@ from cappa.base import command, invoke
 from nclutils import pp
 from pydantic import ValidationError
 
+from ezbak.config import S3ServerSideEncryption
 from ezbak.constants import DEFAULT_COMPRESSION_LEVEL, CLILogLevel, LogLevel
 from ezbak.env import EnvConfig
 from ezbak.logging import log_validation_errors
@@ -117,6 +118,26 @@ class EZBakCLI:
         cappa.Arg(
             long="s3-endpoint-url",
             help="Custom S3 endpoint for S3-compatible storage such as MinIO.",
+            propagate=True,
+            group=(3, "Optional"),
+        ),
+    ] = None
+
+    s3_sse: Annotated[
+        S3ServerSideEncryption | None,
+        cappa.Arg(
+            long="s3-sse",
+            help="Server-side encryption for S3 uploads. Defaults to the bucket's default encryption.",
+            propagate=True,
+            group=(3, "Optional"),
+        ),
+    ] = None
+
+    s3_sse_kms_key_id: Annotated[
+        str | None,
+        cappa.Arg(
+            long="s3-sse-kms-key-id",
+            help="KMS key ID, ARN, or alias for --s3-sse aws:kms. Defaults to the AWS managed key.",
             propagate=True,
             group=(3, "Optional"),
         ),
@@ -403,15 +424,13 @@ def build_config(cli: EZBakCLI) -> BackupConfig:
     """
     cmd = cli.command
 
-    # Values the CLI has no flags for (AWS credentials, tz) must still come from the
-    # environment. Build the config as EnvConfig with the CLI-derived values passed as
-    # explicit overrides (init kwargs are highest priority in pydantic-settings); EnvConfig
-    # fills ONLY the omitted fields (tz, aws_access_key, aws_secret_key) from EZBAK_-prefixed
-    # env vars. Do NOT construct a bare EnvConfig() to read those first: bare construction
-    # runs validate_settings, which requires name + storage (both flag-supplied, not in
-    # env) and would raise. _env_file=None keeps the CLI from silently absorbing a project
-    # .env file (matches the prior factory behavior). EnvConfig is a BackupConfig subclass,
-    # so returning it satisfies the -> BackupConfig contract.
+    # Every field mapped from a flag below is passed as an init kwarg, which outranks the
+    # environment in pydantic-settings, so the flag's value wins even when the flag is
+    # unset (None). Every field the command has no flag for (for example tz, the AWS
+    # credentials, or delete_source_after_backup on create) comes from its EZBAK_ env var.
+    # _env_file=None keeps the CLI from reading .env or .env.secrets. Do not build a bare
+    # EnvConfig() first to read env values: bare construction runs validate_settings,
+    # which requires name and storage from the flags and raises without them.
     # dict[str, Any]: values fan out to differently-typed EnvConfig kwargs below via **splat,
     # which a type checker accepts only when the dict's value type is Any.
     common: dict[str, Any] = {
@@ -424,6 +443,8 @@ def build_config(cli: EZBakCLI) -> BackupConfig:
         "aws_s3_bucket_prefix": cli.s3_bucket_prefix,
         "aws_region": cli.s3_region,
         "aws_s3_endpoint_url": cli.s3_endpoint_url,
+        "aws_s3_sse": cli.s3_sse,
+        "aws_s3_sse_kms_key_id": cli.s3_sse_kms_key_id,
     }
 
     if isinstance(cmd, CreateCommand):

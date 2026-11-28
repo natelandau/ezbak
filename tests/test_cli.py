@@ -451,6 +451,19 @@ def test_s3_only_cli_parses_without_storage(monkeypatch, tmp_path):
             {"aws_s3_endpoint_url": "https://minio.example.com"},
             id="s3-endpoint-url",
         ),
+        pytest.param(
+            [
+                "--s3-sse",
+                "aws:kms",
+                "--s3-sse-kms-key-id",
+                "alias/ezbak",
+                "create",
+                "--source",
+                "{data}",
+            ],
+            {"aws_s3_sse": "aws:kms", "aws_s3_sse_kms_key_id": "alias/ezbak"},
+            id="s3-sse",
+        ),
     ],
 )
 def test_build_config_maps_flags(tmp_path, argv: list[str], expected: dict[str, object]):

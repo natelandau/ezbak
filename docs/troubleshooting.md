@@ -62,6 +62,10 @@ or credential fails the run.
   never takes credentials as flags.
 - Make sure that `EZBAK_AWS_S3_BUCKET_NAME` names a bucket the credentials can
   reach.
+- If the upload fails with `AccessDenied` and the bucket policy requires
+  encryption, set `EZBAK_AWS_S3_SSE`. If the policy requires a specific KMS key,
+  also set `EZBAK_AWS_S3_SSE_KMS_KEY_ID` and give the identity access to that key.
+  See [Require server-side encryption](guides/s3.md#require-server-side-encryption).
 - If you configured both local and S3 storage, the local copy still succeeds.
   Only the S3 write fails. See [Failure behavior](concepts/failure-behavior.md).
 

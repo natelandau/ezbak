@@ -48,6 +48,42 @@ def test_create_uploads_archive_and_s3_sidecar(
     assert len(body.split()[0]) == 64
 
 
+@pytest.mark.parametrize(
+    ("overrides", "expected_sse", "expected_kms_key_id"),
+    [
+        pytest.param({}, None, None, id="unset"),
+        pytest.param({"aws_s3_sse": "AES256"}, "AES256", None, id="aes256"),
+        pytest.param({"aws_s3_sse": "aws:kms"}, "aws:kms", None, id="kms-managed-key"),
+        pytest.param(
+            {"aws_s3_sse": "aws:kms", "aws_s3_sse_kms_key_id": "alias/ezbak"},
+            "aws:kms",
+            "alias/ezbak",
+            id="kms-custom-key",
+        ),
+    ],
+)
+def test_create_requests_server_side_encryption(
+    s3_bucket: str,
+    make_s3_app: Callable[..., EZBak],
+    overrides: dict[str, str],
+    expected_sse: str | None,
+    expected_kms_key_id: str | None,
+) -> None:
+    """Verify the archive and its sidecar upload with the configured encryption, or none."""
+    # Given: an S3 app with the encryption settings under test
+    app = make_s3_app(**overrides)
+
+    # When: creating a backup
+    backup = app.create_backup()[0]
+
+    # Then: both objects report the requested encryption; unset requests none
+    client = boto3.client("s3", region_name="us-east-1")
+    for key in (backup.name, f"{backup.name}.sha256"):
+        head = client.head_object(Bucket=s3_bucket, Key=key)
+        assert head.get("ServerSideEncryption") == expected_sse
+        assert head.get("SSEKMSKeyId") == expected_kms_key_id
+
+
 def test_s3_restore_rejects_corrupt_archive(
     s3_bucket: str, make_s3_app: Callable[..., EZBak], restore_dir: Path
 ) -> None:
