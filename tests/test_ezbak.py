@@ -16,12 +16,18 @@ from zoneinfo import ZoneInfo
 
 import pytest
 import time_machine
+from loguru import logger
 
 from ezbak import ezbak
 from ezbak import sources as ezbak_sources
 from ezbak.backup import Backup, StorageLocation
 from ezbak.constants import DEFAULT_DATE_FORMAT, RestoreOutcome
-from ezbak.core import EZBak
+from ezbak.core import (
+    INCOMPLETE_RESTORE_MARKER,
+    INCOMPLETE_RESTORE_WARNING,
+    SKIPPED_RESERVED_MEMBER_WARNING,
+    EZBak,
+)
 from ezbak.exceptions import ConfigurationError, RestoreFailedError
 from ezbak.sources import (
     SKIPPED_SPECIAL_FILE_WARNING,
@@ -62,7 +68,7 @@ def backed_up(filesystem: tuple[Path, Path, Path]) -> Callable[..., EZBak]:
 
 def _staging_dirs(directory: Path) -> list[Path]:
     """Return the restore staging directories left in `directory`."""
-    return [p for p in directory.iterdir() if p.name.startswith(".ezbak-restore-")]
+    return [p for p in directory.iterdir() if p.name.startswith(".ezbak-restore-") and p.is_dir()]
 
 
 @time_machine.travel(frozen_time, tick=False)
@@ -464,6 +470,27 @@ def test_restore_overlay_reaps_orphaned_staging(backed_up, restore_dir):
     assert not _staging_dirs(restore_dir)
 
 
+def test_restore_reaps_throwaway_staging_before_extract(backed_up, restore_dir, monkeypatch):
+    """Verify a staging dir with no incomplete-restore marker is removed before the extract."""
+    # Given a staging dir left by a restore killed before its commit, and no marker
+    mgr = backed_up()
+    orphan = restore_dir / ".ezbak-restore-deadbeef"
+    orphan.mkdir()
+
+    def failing_extract(**kwargs: object) -> None:
+        msg = "simulated extract failure"
+        raise tarfile.TarError(msg)
+
+    monkeypatch.setattr("ezbak.core._extract_archive", failing_extract)
+
+    # When a restore fails during its extract
+    with pytest.raises(RestoreFailedError):
+        mgr.restore_backup(restore_dir)
+
+    # Then the orphan was removed anyway, so two restores never share the volume
+    assert not orphan.exists()
+
+
 def test_restore_skips_populated_target(filesystem, backed_up, restore_dir):
     """Verify a restore is a no-op when the target holds data and the guard is set."""
     # Given a backup and a restore target that already contains a live file
@@ -597,6 +624,136 @@ def test_restore_preserves_staging_on_commit_failure(backed_up, restore_dir, mon
     staging_dirs = _staging_dirs(restore_dir)
     assert len(staging_dirs) == 1
     assert any(staging_dirs[0].iterdir())  # holds the extracted files
+
+
+@pytest.mark.parametrize("clean", [True, False], ids=["clean", "overlay"])
+def test_restore_after_failed_commit_ignores_populated_guard(
+    filesystem, backed_up, restore_dir, monkeypatch, clean
+):
+    """Verify a restore whose commit failed is redone in the same mode, even into a populated target."""
+    # Given a restore whose commit moved one file into the restore path and then failed
+    src_dir, _, _ = filesystem
+    mgr = backed_up(skip_restore_if_populated=True)
+
+    def partial_commit(*args: object, **kwargs: object):
+        (restore_dir / "half-restored.txt").write_text("partial")
+        msg = "simulated failure mid-commit"
+        raise OSError(msg)
+
+    with monkeypatch.context() as patch:
+        patch.setattr("ezbak.core._commit_restore", partial_commit)
+        with pytest.raises(RestoreFailedError):
+            mgr.restore_backup(restore_dir, clean_before_restore=clean)
+    assert _staging_dirs(restore_dir)
+
+    # When restoring again with the populated guard on
+    warnings: list[str] = []
+    logger.add(warnings.append, level="WARNING", format="{message}")
+    outcome = mgr.restore_backup(restore_dir)
+
+    # Then the restore runs and completes, warns, and leaves no staging or marker behind
+    assert outcome is RestoreOutcome.RESTORED
+    assert relative_tree(restore_dir / src_dir.name) == relative_tree(src_dir)
+    # And a clean restore is redone as a clean restore, so files it had not deleted are gone
+    assert (restore_dir / "half-restored.txt").exists() is not clean
+    assert any(INCOMPLETE_RESTORE_WARNING in message for message in warnings)
+    assert not _staging_dirs(restore_dir)
+    assert not (restore_dir / INCOMPLETE_RESTORE_MARKER).exists()
+
+
+def test_restore_replaces_a_symlink_planted_at_the_marker_name(backed_up, tmp_path, restore_dir):
+    """Verify the incomplete-restore marker is never written through a symlink at its name."""
+    # Given a symlink at the marker's name that points to a file outside the restore path
+    mgr = backed_up()
+    outside = tmp_path / "outside.txt"
+    outside.write_text("outside")
+    (restore_dir / INCOMPLETE_RESTORE_MARKER).symlink_to(outside)
+
+    # When restoring
+    outcome = mgr.restore_backup(restore_dir)
+
+    # Then the restore completes, the outside file is untouched, and the symlink is gone
+    assert outcome is RestoreOutcome.RESTORED
+    assert outside.read_text() == "outside"
+    assert not (restore_dir / INCOMPLETE_RESTORE_MARKER).is_symlink()
+
+
+@pytest.mark.parametrize(
+    "member_name",
+    [
+        ".ezbak-restore-x",
+        "./.ezbak-restore-x/data.txt",
+        "src/../.ezbak-restore-x",
+        INCOMPLETE_RESTORE_MARKER,
+    ],
+)
+def test_restore_skips_archive_member_with_reserved_name(tmp_path, restore_dir, member_name):
+    """Verify a top-level archive member named with the restore staging prefix is not restored."""
+    # Given a stored archive holding a regular file and a top-level member with a reserved name
+    storage = tmp_path / "storage"
+    storage.mkdir()
+    payload = b"payload"
+    with tarfile.open(storage / "test-20250624T084727.tgz", "w:gz") as tar:
+        for name in ("src/data.txt", member_name):
+            member = tarfile.TarInfo(name)
+            member.size = len(payload)
+            tar.addfile(member, io.BytesIO(payload))
+    app = ezbak(name="test", storage_paths=[storage])
+    warnings: list[str] = []
+    logger.add(warnings.append, level="WARNING", format="{message}")
+
+    # When restoring
+    outcome = app.restore_backup(restore_path=restore_dir)
+
+    # Then the regular file is restored, the reserved member is left out, and a warning names it
+    assert outcome is RestoreOutcome.RESTORED
+    assert {p.name for p in restore_dir.iterdir()} == {"src"}
+    assert (restore_dir / "src" / "data.txt").read_bytes() == payload
+    assert any(SKIPPED_RESERVED_MEMBER_WARNING in message for message in warnings)
+
+
+def test_restore_through_a_configured_symlink_writes_to_its_target(
+    backed_up, tmp_path, restore_dir
+):
+    """Verify a restore path configured as a symlink restores into the directory it points to."""
+    # Given a restore path that is a symlink to a real directory
+    mgr = backed_up()
+    link = tmp_path / "restore-link"
+    link.symlink_to(restore_dir)
+
+    # When restoring through the symlink
+    outcome = mgr.restore_backup(link, clean_before_restore=True)
+
+    # Then the files land in the real directory and the symlink is left in place
+    assert outcome is RestoreOutcome.RESTORED
+    assert link.is_symlink()
+    assert (restore_dir / "src" / "foo.txt").is_file()
+
+
+def test_restore_refuses_a_restore_path_swapped_for_a_symlink(backed_up, tmp_path, restore_dir):
+    """Verify a restore path replaced by a symlink after the restore starts is not written through."""
+    # Given a restore path that is swapped for a symlink once the archive is fetched
+    mgr = backed_up()
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / "keep.txt").write_text("keep")
+    real_prepare = LocalBackend.prepare_for_restore
+
+    def prepare_then_swap(self, backup):
+        archive = real_prepare(self, backup)
+        restore_dir.rmdir()
+        restore_dir.symlink_to(elsewhere)
+        return archive
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(LocalBackend, "prepare_for_restore", prepare_then_swap)
+
+        # When restoring with clean_before_restore, then the restore fails
+        with pytest.raises(RestoreFailedError, match="symlink"):
+            mgr.restore_backup(restore_dir, clean_before_restore=True)
+
+    # And the directory the symlink points to is untouched
+    assert {p.name for p in elsewhere.iterdir()} == {"keep.txt"}
 
 
 @pytest.mark.parametrize("clean", [True, False], ids=["clean", "overlay"])

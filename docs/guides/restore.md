@@ -182,9 +182,14 @@ ezbak --name my-service --storage ~/Backups \
     ezbak ignores the same noise files it never backs up (`.DS_Store`, `@eaDir`,
     `.Trashes`, `__pycache__`, `Thumbs.db`, `IconCache.db`). It also ignores
     `lost+found`, which a fresh ext-filesystem mount holds, and its own
-    `.ezbak-restore-*` staging directories. Only files beyond that list count as
+    `.ezbak-restore-*` staging directories and `.ezbak-restore-incomplete` marker
+    file. Only files beyond that list count as
     data. An empty target, or one that holds only that benign noise, still
     restores normally.
+
+    A target that a failed restore left partly restored does not count as
+    populated. ezbak logs a warning and restores again. See
+    [Failure behavior](../concepts/failure-behavior.md).
 
 `clean_before_restore` bypasses this guard. A clean restore is an explicit
 replace, so it always runs, even when the target is populated. Both options
