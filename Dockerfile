@@ -5,7 +5,7 @@
 # ============================================================
 # Both stages must use the same Python minor version: the runtime stage runs the builder's
 # virtualenv against its own interpreter.
-FROM ghcr.io/astral-sh/uv:0.13.9-python3.14-trixie-slim AS builder
+FROM ghcr.io/astral-sh/uv:0.13.9-python3.14-trixie-slim@sha256:da0f1f04404173d7d2fa158112e09624d5a80262efa86c89882b68389dfd44eb AS builder
 
 # UV_PYTHON_DOWNLOADS=never keeps uv on the image's interpreter, the one the runtime
 # stage provides, instead of downloading the version .python-version names
@@ -29,7 +29,7 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 # ============================================================
 # Stage 2: Runtime - lean production image
 # ============================================================
-FROM python:3.14-slim-trixie
+FROM python:3.14-slim-trixie@sha256:f57c4c23b985d95deea5bc5249e2f9c8a512b4cc9d5d3fd31900cbd2f5f0a604
 
 # Runtime-only system deps. tini gives us proper PID 1 signal handling so
 # APScheduler shuts down cleanly on SIGTERM. curl, sqlite3, and tar are for
