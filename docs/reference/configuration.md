@@ -37,8 +37,9 @@ A few things to know before the tables:
 | `source_paths` | `EZBAK_SOURCE_PATHS` | `create --source` | none |
 | `sqlite_paths` | `EZBAK_SQLITE_PATHS` | `create --sqlite-path` | none |
 
-`name` identifies the backup set and groups its files. `source_paths` lists the
-files and directories to archive. To pass multiple sources, repeat `--source` on
+`name` identifies the backup set and groups its files. It must contain only
+printable characters, so a newline or terminal escape is rejected. `source_paths`
+lists the files and directories to archive. To pass multiple sources, repeat `--source` on
 the command line, or give a comma-separated string in the environment variable.
 
 A source path must not contain a symlink in any component, including the

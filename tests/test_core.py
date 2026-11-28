@@ -245,6 +245,18 @@ def test_no_destination_is_rejected(filesystem):
         ezbak(name="t", source_paths=[src])
 
 
+@pytest.mark.parametrize("name", ["app\nERROR | forged", "app\x1b[31m", "app\u202e"])
+def test_name_with_a_control_character_is_rejected(filesystem, name):
+    """Verify a set name holding a control character is invalid, so no backup name carries one."""
+    # Given a set name with a control character
+    src, dest1, _ = filesystem
+
+    # When constructing the config
+    # Then validation fails
+    with pytest.raises(ValidationError, match="control character"):
+        ezbak(name=name, source_paths=[src], storage_paths=[dest1])
+
+
 @pytest.mark.parametrize(
     ("timestamps", "as_of", "expected"),
     [
