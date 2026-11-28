@@ -5,10 +5,12 @@ import io
 import os
 import shutil
 import socket
+import sys
 import tarfile
 from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -18,7 +20,6 @@ import time_machine
 from ezbak import ezbak
 from ezbak import sources as ezbak_sources
 from ezbak.backup import Backup, StorageLocation
-from ezbak.checksums import format_sidecar, sidecar_name
 from ezbak.constants import DEFAULT_DATE_FORMAT, RestoreOutcome
 from ezbak.core import EZBak
 from ezbak.exceptions import ConfigurationError, RestoreFailedError
@@ -34,6 +35,7 @@ from tests.helpers import (
     relative_tree,
     seed_backups,
     skip_as_root,
+    write_sidecar,
 )
 
 UTC = ZoneInfo("UTC")
@@ -991,16 +993,162 @@ def test_restore_fails_cleanly_on_a_hardlink_to_a_missing_member(
         link.linkname = "src/.DS_Store"
         tar.addfile(link)
     if with_sidecar:
-        digest = hashlib.sha256(archive.read_bytes()).hexdigest()
-        (storage / sidecar_name(archive.name)).write_text(
-            format_sidecar(digest=digest, archive_name=archive.name)
-        )
+        write_sidecar(archive)
     app = ezbak(name="test", storage_paths=[storage])
 
     # When/Then the restore fails as a restore failure and leaves the destination untouched
     with pytest.raises(RestoreFailedError, match="hard link"):
         app.restore_backup(restore_path=restore_dir)
     assert not any(restore_dir.iterdir())
+
+
+def _store_archive(
+    *, storage: Path, add_members: Callable[[tarfile.TarFile], None], trailing: bytes = b""
+) -> None:
+    """Write an archive built by `add_members`, plus `trailing` bytes, with a matching sidecar."""
+    archive = storage / "test-20250624T084727.tgz"
+    with tarfile.open(archive, "w:gz") as tar:
+        add_members(tar)
+    with archive.open("ab") as handle:
+        handle.write(trailing)
+    write_sidecar(archive)
+
+
+def _add_regular_files(*, tar: tarfile.TarFile, count: int, size: int) -> None:
+    for index in range(count):
+        member = tarfile.TarInfo(f"data/file-{index}.bin")
+        member.size = size
+        tar.addfile(member, io.BytesIO(b"\0" * size))
+
+
+@pytest.mark.parametrize(
+    argnames=("free_bytes", "free_inodes"),
+    argvalues=[
+        pytest.param(1000, 10**6, id="bytes"),
+        pytest.param(10**9, 3, id="inodes"),
+    ],
+)
+@pytest.mark.parametrize("use_checksums", [True, False], ids=["checksum", "no-checksum"])
+def test_restore_refuses_an_archive_larger_than_the_free_capacity(
+    tmp_path, restore_dir, monkeypatch, free_bytes, free_inodes, use_checksums
+):
+    """Verify a backup whose files exceed the restore path's free space or inodes fails cleanly."""
+    # Given a stored archive of 4 files of 400 bytes each
+    storage = tmp_path / "storage"
+    storage.mkdir()
+    _store_archive(
+        storage=storage, add_members=lambda tar: _add_regular_files(tar=tar, count=4, size=400)
+    )
+    (restore_dir / "existing.txt").write_text("keep")
+    # Given a restore path with less free space or fewer free inodes than the archive needs
+    stats = SimpleNamespace(
+        f_bavail=free_bytes,
+        f_bfree=free_bytes,
+        f_frsize=1,
+        f_favail=free_inodes,
+        f_ffree=free_inodes,
+        f_files=10**9,
+    )
+    monkeypatch.setattr(target=os, name="statvfs", value=lambda _: stats)
+    app = ezbak(name="test", storage_paths=[storage], use_checksums=use_checksums)
+
+    # When/Then the restore fails, leaves the restore path untouched, and removes staging
+    with pytest.raises(RestoreFailedError, match="does not fit"):
+        app.restore_backup(restore_path=restore_dir)
+    assert [p.name for p in restore_dir.iterdir()] == ["existing.txt"]
+
+
+def test_restore_counts_each_directory_once_against_free_inodes(tmp_path, restore_dir, monkeypatch):
+    """Verify an archive whose entries exactly fill the free inodes restores."""
+
+    # Given an archive of 2 directories and 2 files, 4 entries in all
+    def add_directories_and_files(tar: tarfile.TarFile) -> None:
+        for name in ("data", "data/nested"):
+            directory = tarfile.TarInfo(name)
+            directory.type = tarfile.DIRTYPE
+            directory.mode = 0o755
+            tar.addfile(directory)
+        _add_regular_files(tar=tar, count=2, size=10)
+
+    storage = tmp_path / "storage"
+    storage.mkdir()
+    _store_archive(storage=storage, add_members=add_directories_and_files)
+    # Given a restore path with exactly 4 free inodes
+    stats = SimpleNamespace(
+        f_bavail=10**9, f_bfree=10**9, f_frsize=1, f_favail=4, f_ffree=4, f_files=10**9
+    )
+    monkeypatch.setattr(target=os, name="statvfs", value=lambda _: stats)
+    app = ezbak(name="test", storage_paths=[storage])
+
+    # When/Then the restore succeeds
+    assert app.restore_backup(restore_path=restore_dir) is RestoreOutcome.RESTORED
+    assert (restore_dir / "data" / "file-1.bin").is_file()
+
+
+def test_restore_rejects_data_past_the_archive_end(tmp_path, restore_dir):
+    """Verify an archive padded far past its end fails without reading the padding."""
+    # Given an archive with 2 MiB appended and a sidecar that matches the padded file
+    storage = tmp_path / "storage"
+    storage.mkdir()
+    _store_archive(
+        storage=storage,
+        add_members=lambda tar: _add_regular_files(tar=tar, count=1, size=10),
+        trailing=b"\0" * (2 * 1024 * 1024),
+    )
+    app = ezbak(name="test", storage_paths=[storage])
+
+    # When/Then the restore fails and leaves the restore path untouched
+    with pytest.raises(RestoreFailedError, match="past its end"):
+        app.restore_backup(restore_path=restore_dir)
+    assert not any(restore_dir.iterdir())
+
+
+def test_restore_rejects_a_sparse_member(tmp_path, restore_dir):
+    """Verify a sparse archive member, which ezbak never writes, fails the restore."""
+
+    # Given an archive holding a member that declares a GNU sparse map
+    def add_sparse(tar: tarfile.TarFile) -> None:
+        member = tarfile.TarInfo("data/sparse.bin")
+        member.size = 5
+        member.pax_headers = {"GNU.sparse.map": "0,5", "GNU.sparse.size": str(10**12)}
+        tar.addfile(member, io.BytesIO(b"x" * 5))
+
+    storage = tmp_path / "storage"
+    storage.mkdir()
+    _store_archive(storage=storage, add_members=add_sparse)
+    app = ezbak(name="test", storage_paths=[storage])
+
+    # When/Then the restore fails and leaves the restore path untouched
+    with pytest.raises(RestoreFailedError, match="sparse"):
+        app.restore_backup(restore_path=restore_dir)
+    assert not any(restore_dir.iterdir())
+
+
+@pytest.mark.parametrize(
+    argnames=("version", "refused"),
+    argvalues=[
+        pytest.param((3, 11, 12), True, id="3.11.12"),
+        pytest.param((3, 12, 10), True, id="3.12.10"),
+        pytest.param((3, 13, 3), True, id="3.13.3"),
+        pytest.param((3, 12, 11), False, id="3.12.11"),
+        pytest.param((3, 14, 0), False, id="3.14.0"),
+    ],
+)
+def test_restore_refuses_a_python_with_a_bypassable_tarfile_filter(
+    filesystem, backed_up, restore_dir, monkeypatch, version, refused
+):
+    """Verify restore runs only on a Python whose tarfile "data" filter has its bypass fixes."""
+    # Given a backup and a running Python of `version`
+    app = backed_up()
+    monkeypatch.setattr(target=sys, name="version_info", value=(*version, "final", 0))
+
+    # When/Then the restore is refused before it touches the restore path, or it succeeds
+    if refused:
+        with pytest.raises(ConfigurationError, match=r"requires Python"):
+            app.restore_backup(restore_path=restore_dir)
+        assert not any(restore_dir.iterdir())
+    else:
+        assert app.restore_backup(restore_path=restore_dir) is RestoreOutcome.RESTORED
 
 
 def test_delete_source_after_backup_keeps_a_file_replaced_after_archiving(

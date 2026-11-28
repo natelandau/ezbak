@@ -6,6 +6,7 @@ import hashlib
 import os
 import re
 import shutil
+import sys
 import tarfile
 from contextlib import ExitStack
 from dataclasses import dataclass
@@ -78,6 +79,19 @@ PeriodUnit = Literal["years", "months", "days", "hours", "minutes", "seconds"]
 # Prefix for the temporary staging dir created inside a restore target. Shared by
 # the dir creation and the orphan-reaping glob so the two never drift apart.
 _STAGING_PREFIX = ".ezbak-restore-"
+
+# tarfile stops reading at the end-of-archive marker, which leaves only the compressed
+# record padding and the 8-byte gzip trailer unread in an archive ezbak wrote.
+_MAX_TRAILING_ARCHIVE_BYTES = 1024 * 1024
+
+# The first release on each Python line with the fixes for CVE-2025-4517, CVE-2025-4330,
+# and CVE-2025-4138, which bypass the "data" extraction filter that restores rely on.
+# Python 3.14 shipped with them.
+_MIN_PATCHED_PYTHON: dict[tuple[int, int], tuple[int, int, int]] = {
+    (3, 11): (3, 11, 13),
+    (3, 12): (3, 12, 11),
+    (3, 13): (3, 13, 4),
+}
 
 # The Linux mount table: each line names a mount's device, the directory of that device's
 # filesystem it exposes, and where it is mounted. Other platforms have no such file.
@@ -194,11 +208,13 @@ class _FsyncTarFile(tarfile.TarFile):
             targetpath (str | bytes | os.PathLike): Filesystem path to write the member to.
 
         Raises:
-            tarfile.ReadError: If the archive ends before the member's declared size.
+            tarfile.ReadError: If the member is sparse, which this writer cannot lay out, or
+                the archive ends before the member's declared size.
         """
-        if tarinfo.sparse is not None:  # ezbak never creates sparse members
-            super().makefile(tarinfo, targetpath)
-            return
+        if tarinfo.sparse is not None:
+            # Not ExtractError: tarfile's default errorlevel skips the member on that silently
+            msg = f"Sparse member is not supported: {escape_control_chars(tarinfo.name)}"
+            raise tarfile.ReadError(msg)
         source = self.fileobj
         source.seek(tarinfo.offset_data)
         remaining = tarinfo.size
@@ -218,26 +234,100 @@ class _FsyncTarFile(tarfile.TarFile):
                     unsynced = 0
 
 
-def _data_filter_skipping_special_files(
-    member: tarfile.TarInfo, dest_path: str
-) -> tarfile.TarInfo | None:
-    """Apply the "data" extraction filter, leaving out special files instead of failing.
+@dataclass(frozen=True)
+class _FreeCapacity:
+    """Free space and inodes on a filesystem, as available to this process."""
 
-    An archive can hold a FIFO or device node, which the "data" filter refuses outright.
-    Skipping the member keeps one file that holds no data from failing the whole restore.
+    free_bytes: int
+    free_inodes: int | None  # None when the filesystem does not report an inode count
+
+
+def _free_capacity(path: Path) -> _FreeCapacity:
+    """Measure how much a restore into `path` can write before the filesystem fills.
 
     Args:
-        member (tarfile.TarInfo): The archive member about to be extracted.
-        dest_path (str): The extraction destination.
+        path (Path): A directory on the filesystem to measure.
 
     Returns:
-        tarfile.TarInfo | None: The filtered member, or None to skip a special file.
+        _FreeCapacity: The bytes and inodes this process can still allocate there.
     """
-    try:
-        return tarfile.data_filter(member, dest_path)
-    except tarfile.SpecialFileError:
-        logger.warning(f"Skip restore of special file: {escape_control_chars(member.name)}")
-        return None
+    stats = os.statvfs(path)
+    # root may also use the blocks and inodes the filesystem reserves for it
+    is_root = os.geteuid() == 0
+    free_blocks = stats.f_bfree if is_root else stats.f_bavail
+    free_inodes = stats.f_ffree if is_root else stats.f_favail
+    return _FreeCapacity(
+        free_bytes=free_blocks * stats.f_frsize,
+        free_inodes=free_inodes if stats.f_files else None,
+    )
+
+
+class _RestoreMemberFilter:
+    """Extraction filter that applies the "data" filter and stops once the restore cannot fit.
+
+    A restore stages the whole archive before committing it, so an archive whose files
+    need more than the free space or inodes measured at the start can never succeed.
+    Stopping at the first member past either limit fails the restore before the
+    filesystem fills, instead of filling it and failing with ENOSPC.
+    """
+
+    def __init__(self, *, capacity: _FreeCapacity, restore_path: Path) -> None:
+        self._capacity = capacity
+        self._restore_path = restore_path
+        self._needed_bytes = 0
+        self._needed_inodes = 0
+        self._counted_directories: set[str] = set()
+
+    def __call__(self, member: tarfile.TarInfo, dest_path: str) -> tarfile.TarInfo | None:
+        """Filter one archive member, skipping special files instead of failing.
+
+        An archive can hold a FIFO or device node, which the "data" filter refuses
+        outright. Skipping the member keeps one file that holds no data from failing the
+        whole restore.
+
+        Fails through `_fail_restore` rather than a tarfile error, so the checksum path
+        does not read the rest of a possibly huge archive just to verify a restore that
+        cannot succeed whatever its digest.
+
+        Args:
+            member (tarfile.TarInfo): The archive member about to be extracted.
+            dest_path (str): The extraction destination.
+
+        Returns:
+            tarfile.TarInfo | None: The filtered member, or None to skip a special file.
+        """
+        if member.sparse is not None:
+            _fail_restore(
+                f"Archive holds a sparse file, which ezbak never writes: {escape_control_chars(member.name)}"
+            )
+        try:
+            filtered = tarfile.data_filter(member=member, dest_path=dest_path)
+        except tarfile.SpecialFileError:
+            logger.warning(f"Skip restore of special file: {escape_control_chars(member.name)}")
+            return None
+
+        if filtered.isdir():
+            # extractall filters every directory a second time, after extracting, to set
+            # its attributes, so count each directory's inode only once
+            if filtered.name in self._counted_directories:
+                return filtered
+            self._counted_directories.add(filtered.name)
+        if filtered.isreg():
+            self._needed_bytes += filtered.size
+        if not filtered.islnk():
+            self._needed_inodes += 1
+        capacity = self._capacity
+        if self._needed_bytes > capacity.free_bytes:
+            _fail_restore(
+                f"Backup does not fit in '{self._restore_path}': its files need at least "
+                f"{self._needed_bytes} bytes and the filesystem has {capacity.free_bytes} bytes free"
+            )
+        if capacity.free_inodes is not None and self._needed_inodes > capacity.free_inodes:
+            _fail_restore(
+                f"Backup does not fit in '{self._restore_path}': it holds at least "
+                f"{self._needed_inodes} entries and the filesystem has {capacity.free_inodes} inodes free"
+            )
+        return filtered
 
 
 def _extract_all(*, archive: tarfile.TarFile, staging: Path) -> None:
@@ -254,10 +344,13 @@ def _extract_all(*, archive: tarfile.TarFile, staging: Path) -> None:
     Raises:
         tarfile.ExtractError: If a hard link member names a target the archive lacks.
     """
+    member_filter = _RestoreMemberFilter(
+        capacity=_free_capacity(staging), restore_path=staging.parent
+    )
     try:
         # The filter wraps tarfile.data_filter, which ruff only recognizes as the "data" literal
         archive.extractall(  # ruff:ignore[tarfile-unsafe-members]
-            path=staging, filter=_data_filter_skipping_special_files
+            path=staging, filter=member_filter
         )
     except KeyError as e:
         # str() of a KeyError is the repr of its argument, so read the argument directly.
@@ -298,7 +391,15 @@ def _extract_archive(
             extract_error = e
         # Drain whatever tarfile left unread so the digest spans the whole file:
         # the gzip trailer on success, or everything past a corrupt header on failure.
-        reader.drain()
+        drained = reader.drain(
+            max_bytes=_MAX_TRAILING_ARCHIVE_BYTES if extract_error is None else None
+        )
+        if not drained:
+            _fail_restore(
+                f"Archive '{escape_control_chars(backup_name)}' holds more than "
+                f"{_MAX_TRAILING_ARCHIVE_BYTES} bytes past its end: archive is corrupt, "
+                f"refusing to restore"
+            )
 
     actual = hasher.hexdigest()
     logger.trace(f"Computed checksum of '{tarfile_path.name}': {actual}")
@@ -312,6 +413,24 @@ def _extract_archive(
         # extraction problem (e.g. no space in staging). Re-raise for the caller.
         raise extract_error
     logger.debug(f"Checksum verified for '{escape_control_chars(backup_name)}'")
+
+
+def _assert_patched_tarfile_filter() -> None:
+    """Refuse to restore on a Python whose tarfile "data" filter can be bypassed.
+
+    Raises:
+        ConfigurationError: If the running Python predates its line's filter fixes.
+    """
+    running = sys.version_info[:3]
+    required = _MIN_PATCHED_PYTHON.get(sys.version_info[:2])
+    if required is not None and running < required:
+        running_text = ".".join(str(part) for part in running)
+        required_text = ".".join(str(part) for part in required)
+        msg = (
+            f"Restore requires Python {required_text} or later, but this is Python "
+            f"{running_text}, whose tarfile extraction filter has known bypasses"
+        )
+        raise ConfigurationError(msg)
 
 
 @dataclass(frozen=True)
@@ -1604,7 +1723,7 @@ class EZBak:
                 is set and the target already contains data.
 
         Raises:
-            ConfigurationError: If no restore path is provided and none is configured, the restore path does not exist or is not a directory, or the restore path is or contains a storage location.
+            ConfigurationError: If the running Python's tarfile extraction filter has known bypasses, no restore path is provided and none is configured, the restore path does not exist or is not a directory, or the restore path is or contains a storage location.
             RestoreFailedError: If the backup archive is missing or corrupt, extraction fails, the restore target cannot be read to check whether it is populated, or a configured storage location could not be read to determine which backups exist.
         """  # ruff:ignore[docstring-extraneous-exception]
         target_path = restore_path or self.settings.restore_path
@@ -1657,6 +1776,9 @@ class EZBak:
             if target is None:
                 return RestoreOutcome.NO_BACKUP
 
+        # Checked only once there is an archive to extract, so the no-op outcomes above
+        # still work on an older Python
+        _assert_patched_tarfile_filter()
         # _do_restore returns True or raises RestoreFailedError; a return means success.
         self._do_restore(backup=target, destination=dest, clean=effective_clean)
         return RestoreOutcome.RESTORED

@@ -85,9 +85,28 @@ class HashingReader:
         self._hasher.update(data)
         return data
 
-    def drain(self) -> None:
-        """Feed any bytes the consumer left unread through the hash, up to EOF."""
-        for chunk in iter(lambda: self._fileobj.read(_CHUNK_SIZE), b""):
+    def drain(self, max_bytes: int | None = None) -> bool:
+        """Feed any bytes the consumer left unread through the hash, up to EOF.
+
+        Pass `max_bytes` when only a short tail can legitimately remain, so a file padded
+        with a huge tail is rejected without reading all of it.
+
+        Args:
+            max_bytes (int | None): The most bytes to read before giving up. None reads to EOF.
+
+        Returns:
+            bool: True if EOF was reached, False if more than `max_bytes` bytes remained.
+        """
+        remaining = max_bytes
+        while True:
+            size = _CHUNK_SIZE if remaining is None else min(_CHUNK_SIZE, remaining + 1)
+            chunk = self._fileobj.read(size)
+            if not chunk:
+                return True
+            if remaining is not None:
+                if len(chunk) > remaining:
+                    return False
+                remaining -= len(chunk)
             self._hasher.update(chunk)
 
 

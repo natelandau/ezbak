@@ -200,7 +200,12 @@ def seed_backups(directory: Path, names: Iterable[str], *, with_sidecars: bool =
                 tar.addfile(member, source.extractfile(member) if member.isfile() else None)
             tar.addfile(marker_info, io.BytesIO(marker))
         if with_sidecars:
-            digest = hashlib.sha256(archive.read_bytes()).hexdigest()
-            archive.with_name(sidecar_name(archive.name)).write_text(
-                format_sidecar(digest=digest, archive_name=archive.name)
-            )
+            write_sidecar(archive)
+
+
+def write_sidecar(archive: Path) -> None:
+    """Write a checksum sidecar beside `archive` that matches its current bytes."""
+    digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+    archive.with_name(sidecar_name(archive.name)).write_text(
+        format_sidecar(digest=digest, archive_name=archive.name)
+    )
