@@ -458,9 +458,10 @@ def test_build_config_maps_flags(tmp_path, argv: list[str], expected: dict[str, 
     # Given a parsed command line; a glob's root directory must exist to validate
     data = tmp_path / "data"
     data.mkdir()
+    storage = tmp_path / "storage"
     cli = parse(
         EZBakCLI,
-        argv=["--name", "test", "--storage", str(data), *(x.format(data=data) for x in argv)],
+        argv=["--name", "test", "--storage", str(storage), *(x.format(data=data) for x in argv)],
     )
 
     # When building the config

@@ -28,7 +28,10 @@ Every container run needs two things: an action and a storage location.
   or both.
 
 Mount your source and backup directories as volumes. Point the environment
-variables at the mount paths inside the container. The examples below mount the
+variables at the mount paths inside the container. The source mount must not be
+the backup mount, hold it, or sit inside it. ezbak refuses to start with such a
+configuration (see [Identity and sources](../reference/configuration.md#identity-and-sources)).
+The examples below mount the
 source `:ro`. If you set `EZBAK_SQLITE_PATHS`, delete that flag, because it
 requires a writable source (see
 [SQLite databases](../concepts/sqlite.md#mount-the-source-read-write)). If you

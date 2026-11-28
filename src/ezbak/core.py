@@ -5,7 +5,6 @@ from __future__ import annotations
 import hashlib
 import os
 import posixpath
-import re
 import shutil
 import sys
 import tarfile
@@ -50,18 +49,22 @@ from ezbak.filters import (
     validate_storage_paths,
 )
 from ezbak.logging import escape_control_chars, instantiate_logger, log_validation_errors
+from ezbak.mounts import is_within, read_mount_table
 from ezbak.naming import backup_name_prefix, new_staging_filename, resolve_timestamp
 from ezbak.no_follow import open_regular_file
 from ezbak.sources import (
+    ArchivedEntry,
+    EntrySelection,
     SourceHandle,
     add_directory_contents,
     add_regular_file,
-    delete_source_contents,
+    delete_archived_entries,
     open_source,
 )
 from ezbak.sqlite import (
     SQLITE_SIDECAR_SUFFIXES,
     SqliteSnapshot,
+    archive_name_for,
     expand_sqlite_paths,
     is_sqlite_database,
     is_sqlite_sidecar,
@@ -108,13 +111,6 @@ _MIN_PATCHED_PYTHON: dict[tuple[int, int], tuple[int, int, int]] = {
     (3, 12): (3, 12, 11),
     (3, 13): (3, 13, 4),
 }
-
-# The Linux mount table: each line names a mount's device, the directory of that device's
-# filesystem it exposes, and where it is mounted. Other platforms have no such file.
-_MOUNTINFO_PATH = Path("/proc/self/mountinfo")
-_MOUNTINFO_MIN_FIELDS = 5
-# The kernel writes a space, tab, newline, or backslash in a mount path as a 3-digit octal escape.
-_MOUNTINFO_ESCAPE = re.compile(r"\\([0-7]{3})")
 
 
 def ezbak(**kwargs: Any) -> EZBak:  # ruff:ignore[any-type]
@@ -471,105 +467,6 @@ def _assert_patched_tarfile_filter() -> None:
         raise ConfigurationError(msg)
 
 
-@dataclass(frozen=True)
-class _Mount:
-    """One mount table entry: which directory of which filesystem appears at a mount point."""
-
-    device: str
-    root: Path
-    mount_point: Path
-
-
-@dataclass(frozen=True)
-class _FilesystemLocation:
-    """Where a path lives inside its filesystem, independent of the mount used to reach it."""
-
-    device: str
-    path: Path
-
-
-def _unescape_mount_path(field: str) -> Path:
-    """Decode a mount table path so it compares equal to the same path from the filesystem.
-
-    Returns:
-        Path: The decoded path.
-    """
-    return Path(_MOUNTINFO_ESCAPE.sub(lambda match: chr(int(match.group(1), 8)), field))
-
-
-def _read_mount_table() -> list[_Mount]:
-    """Read the mount table so the storage guard can see two mounts of one directory.
-
-    Returns:
-        list[_Mount]: Every mount in table order, or an empty list where there is no mount table.
-    """
-    try:
-        raw = _MOUNTINFO_PATH.read_bytes()
-    except FileNotFoundError:
-        return []
-    except OSError as e:
-        logger.debug(f"Cannot read mount table '{_MOUNTINFO_PATH}'; comparing paths only: {e}")
-        return []
-
-    # fsdecode matches how Path decodes non-UTF-8 names, so those paths still compare equal.
-    rows = (line.split(" ") for line in os.fsdecode(raw).splitlines())
-    return [
-        _Mount(
-            device=fields[2],
-            root=_unescape_mount_path(fields[3]),
-            mount_point=_unescape_mount_path(fields[4]),
-        )
-        for fields in rows
-        if len(fields) >= _MOUNTINFO_MIN_FIELDS
-    ]
-
-
-def _filesystem_location(path: Path, mounts: list[_Mount]) -> _FilesystemLocation | None:
-    """Find the device and in-filesystem path behind a resolved `path`.
-
-    Returns:
-        _FilesystemLocation | None: The location, or None when no mount holds `path`.
-    """
-    holders = [mount for mount in mounts if path.is_relative_to(mount.mount_point)]
-    if not holders:
-        return None
-    # The deepest mount point holds the path. Of mounts stacked on one point, the last is
-    # the visible one, and max() over the reversed list keeps the last of equal depth.
-    holder = max(reversed(holders), key=lambda mount: len(mount.mount_point.parts))
-    return _FilesystemLocation(
-        device=holder.device, path=holder.root / path.relative_to(holder.mount_point)
-    )
-
-
-def _is_within(inner: Path, outer: Path, mounts: list[_Mount]) -> bool:
-    """Return True if `inner` is `outer` or is nested inside it.
-
-    `resolve()` collapses symlinks and '..' but not bind mounts, so two distinct
-    mount points can alias the same directory (common in containers). Fall back to
-    comparing device+inode of `inner` and each of its ancestors against `outer`, which
-    catches `outer` aliasing `inner` or one of its ancestors. A path that cannot be
-    stat'd is skipped rather than treated as a match, to avoid a false rejection.
-    Last, compare where each path lives inside its filesystem, which catches `inner`
-    mounted on its own while `outer` is a mount of a directory above it.
-    """
-    if inner.is_relative_to(outer):
-        return True
-    for candidate in (inner, *inner.parents):
-        try:
-            if candidate.samefile(outer):
-                return True
-        except OSError:
-            continue
-    inner_location = _filesystem_location(inner, mounts)
-    outer_location = _filesystem_location(outer, mounts)
-    return (
-        inner_location is not None
-        and outer_location is not None
-        and inner_location.device == outer_location.device
-        and inner_location.path.is_relative_to(outer_location.path)
-    )
-
-
 def _assert_restore_path_clear_of_storage(dest: Path, storage_paths: list[Path] | None) -> None:
     """Reject a restore target that is or contains a local storage location.
 
@@ -590,10 +487,10 @@ def _assert_restore_path_clear_of_storage(dest: Path, storage_paths: list[Path] 
     """
     if not storage_paths:
         return
-    mounts = _read_mount_table()
+    mounts = read_mount_table()
     for storage_path in storage_paths:
         storage_resolved = Path(storage_path).expanduser().resolve()
-        if _is_within(inner=storage_resolved, outer=dest, mounts=mounts):
+        if is_within(inner=storage_resolved, outer=dest, mounts=mounts):
             msg = (
                 f"Restore path '{dest}' is or contains storage location "
                 f"'{storage_resolved}'; restoring there could delete or overwrite the backups. "
@@ -864,6 +761,45 @@ def _commit_restore(staging: Path, dest: Path, *, clean: bool) -> None:
     _merge_move(src=staging, dst=dest)
 
 
+@dataclass(frozen=True)
+class _ArchivedSource:
+    """One opened source with what the archive holds from it, for cleanup after the backup."""
+
+    handle: SourceHandle
+    archived: ArchivedEntry | None
+
+
+@dataclass(frozen=True)
+class _StagedArchive:
+    """An archive written to temp, with what it holds from each source."""
+
+    path: Path
+    checksum: str | None
+    sources: list[_ArchivedSource]
+
+
+def _with_sidecars(databases: list[Path]) -> frozenset[Path]:
+    """List SQLite databases together with the journal files SQLite can keep beside each.
+
+    Returns:
+        frozenset[Path]: Each database and its journal file paths.
+    """
+    return frozenset(path for db in databases for path in (db, *sidecar_paths(db)))
+
+
+def _archive_names(paths: frozenset[Path], *, source: Path, strip: bool) -> frozenset[str]:
+    """Translate paths inside a source directory to the names the walk gives them.
+
+    Returns:
+        frozenset[str]: The archive name of each path that lies below `source`.
+    """
+    return frozenset(
+        archive_name_for(path, source_paths=[source], strip=strip)
+        for path in paths
+        if path != source and path.is_relative_to(source)
+    )
+
+
 class EZBak:
     """Manage and control backup operations for specified sources and storage_paths."""
 
@@ -1046,9 +982,7 @@ class EZBak:
         # dict.fromkeys builds a fresh list, so a caller cannot edit the manager's record.
         return self._unreadable_locations()
 
-    def _create_tmp_backup_file(
-        self, sources: list[SourceHandle]
-    ) -> tuple[Path, str | None] | None:
+    def _create_tmp_backup_file(self, sources: list[SourceHandle]) -> _StagedArchive | None:
         """Create a temporary backup file in the temporary directory.
 
         Compress all configured source files and directories into a single tar.gz archive in the temporary directory. Use this to prepare backup data before distributing it to storage locations.
@@ -1060,9 +994,7 @@ class EZBak:
             sources (list[SourceHandle]): The configured sources, opened for this run.
 
         Returns:
-            tuple[Path, str | None] | None: The temporary backup path and its
-            SHA-256 hex digest (None when checksums are disabled), or None if
-            archive creation failed.
+            _StagedArchive | None: The staged archive, or None if archive creation failed.
         """
         temp_tarfile = self.tmp_dir / new_staging_filename()
         logger.trace(f"Attempting to create tmp tarfile: {temp_tarfile}")
@@ -1083,16 +1015,14 @@ class EZBak:
             # Every configured database is kept out of the walk, snapshotted or not, along
             # with its journal siblings: a sidecar has no meaning without the live database
             # beside it, so it must never reach the archive on its own.
-            excluded_paths = frozenset(
-                path for db in sqlite_paths for path in (db, *sidecar_paths(db))
-            )
+            excluded_paths = _with_sidecars(sqlite_paths)
             snapshots = snapshot_databases(
                 self._sqlite_paths_to_snapshot(sqlite_paths),
                 source_paths=source_paths,
                 strip=self.settings.strip_source_paths,
                 dest_dir=snapshot_dir,
             )
-            checksum = self._write_archive(
+            staged = self._write_archive(
                 temp_tarfile, sources=sources, snapshots=snapshots, excluded_paths=excluded_paths
             )
             archive_created = True
@@ -1111,7 +1041,7 @@ class EZBak:
                 _remove_staged_path(temp_tarfile)
 
         logger.trace(f"Created temporary tarfile: {temp_tarfile}")
-        return temp_tarfile, checksum
+        return staged
 
     def _sqlite_paths_to_snapshot(self, sqlite_paths: list[Path]) -> list[Path]:
         """Drop the configured databases the include/exclude filters leave out of the archive.
@@ -1149,7 +1079,7 @@ class EZBak:
         sources: list[SourceHandle],
         snapshots: list[SqliteSnapshot],
         excluded_paths: frozenset[Path],
-    ) -> str | None:
+    ) -> _StagedArchive:
         """Write the tar.gz holding every configured source and every SQLite snapshot.
 
         Each snapshot is added at the archive position its live database would have held, so
@@ -1166,9 +1096,11 @@ class EZBak:
             excluded_paths (frozenset[Path]): Live files a snapshot replaces, skipped in the walk.
 
         Returns:
-            str | None: The archive's SHA-256 hex digest, or None when checksums are disabled.
+            _StagedArchive: The written archive, its checksum, and what it holds from each source.
         """
         hasher = hashlib.sha256() if self.settings.use_checksums else None
+        snapshot_paths = _with_sidecars([snapshot.source for snapshot in snapshots])
+        archived_sources: list[_ArchivedSource] = []
 
         with destination.open("wb") as raw:
             # Tee the compressed bytes through the hash as tarfile writes them.
@@ -1178,13 +1110,27 @@ class EZBak:
                 mode="w:gz",
                 compresslevel=self.settings.compression_level,
             ) as tar:
-                for source in sources:
-                    self._archive_source(tar, source, excluded_paths=excluded_paths)
+                archived_sources.extend(
+                    _ArchivedSource(
+                        handle=source,
+                        archived=self._archive_source(
+                            tar,
+                            source,
+                            excluded_paths=excluded_paths,
+                            snapshot_paths=snapshot_paths,
+                        ),
+                    )
+                    for source in sources
+                )
                 for snapshot in snapshots:
                     logger.trace("Add sqlite snapshot to tar: {}", snapshot.arcname)
                     tar.add(snapshot.snapshot, arcname=snapshot.arcname, recursive=False)
 
-        return hasher.hexdigest() if hasher is not None else None
+        return _StagedArchive(
+            path=destination,
+            checksum=hasher.hexdigest() if hasher is not None else None,
+            sources=archived_sources,
+        )
 
     def _archive_name_filter(
         self, source: Path, *, strip: bool, excluded_paths: frozenset[Path]
@@ -1219,17 +1165,8 @@ class EZBak:
         # start with the source's own directory name, so anchor one level higher.
         prefix = str(source if strip else source.parent)
         # Translate once to archive names so the per-entry check is a set lookup on the
-        # archive name rather than another path reconstruction. Mirror _archive_source's
-        # arcname construction exactly, empty prefix included, so a source at the
-        # filesystem root cannot make the two disagree.
-        name_prefix = "" if strip else source.name
-        excluded_names = {
-            f"{name_prefix}/{path.relative_to(source).as_posix()}"
-            if name_prefix
-            else path.relative_to(source).as_posix()
-            for path in excluded_paths
-            if path != source and path.is_relative_to(source)
-        }
+        # archive name rather than another path reconstruction.
+        excluded_names = _archive_names(excluded_paths, source=source, strip=strip)
 
         def _keep(arcname: str) -> bool:
             if arcname in excluded_names:
@@ -1244,8 +1181,13 @@ class EZBak:
         return _keep
 
     def _archive_source(
-        self, tar: tarfile.TarFile, source: SourceHandle, *, excluded_paths: frozenset[Path]
-    ) -> None:
+        self,
+        tar: tarfile.TarFile,
+        source: SourceHandle,
+        *,
+        excluded_paths: frozenset[Path],
+        snapshot_paths: frozenset[Path],
+    ) -> ArchivedEntry | None:
         """Add one configured source (a file or a directory tree) to the open archive.
 
         Walk the tree from the descriptor opened at the start of the run, so the archive
@@ -1258,33 +1200,46 @@ class EZBak:
             source (SourceHandle): The configured source, opened for this run.
             excluded_paths (frozenset[Path]): Live files that a snapshot replaces, which
                 must not be archived from the walk.
+            snapshot_paths (frozenset[Path]): Live SQLite files the archive holds as a
+                snapshot, which cleanup deletes as if the walk had archived them.
+
+        Returns:
+            ArchivedEntry | None: What the archive holds from this source, recorded only
+                when the run deletes its sources afterwards.
         """
         path = source.path
+        record = self.settings.delete_source_after_backup
         if source.is_dir:
             # Add each top-level child under its arcname prefix so the strip_source_paths
             # layout is preserved while the walk recurses through the rest of the tree.
             strip = self.settings.strip_source_paths
-            add_directory_contents(
+            return add_directory_contents(
                 tar,
                 dir_fd=source.fd,
                 dir_path=path,
                 arcname_prefix="" if strip else path.name,
-                keep_file=self._archive_name_filter(
-                    path, strip=strip, excluded_paths=excluded_paths
+                selection=EntrySelection(
+                    keep_file=self._archive_name_filter(
+                        path, strip=strip, excluded_paths=excluded_paths
+                    ),
+                    snapshot_names=_archive_names(snapshot_paths, source=path, strip=strip),
                 ),
+                record=record,
             )
-            return
 
         if path in excluded_paths:
             logger.trace(f"Skip live sqlite file: {escape_control_chars(path)}")
-            return
+            if record and path in snapshot_paths:
+                return ArchivedEntry.from_stat(os.fstat(source.fd))
+            return None
         include_pattern, exclude_pattern = compile_filter_patterns(
             self.settings.include_regex, self.settings.exclude_regex
         )
-        if passes_filters(
+        if not passes_filters(
             path=path, include_pattern=include_pattern, exclude_pattern=exclude_pattern
         ):
-            add_regular_file(tar, fd=source.fd, path=path, arcname=path.name)
+            return None
+        return add_regular_file(tar, fd=source.fd, path=path, arcname=path.name, record=record)
 
     def _backend_for_type(self, storage_type: StorageType) -> StorageBackend:
         """Return the backend for a storage type, or fail with a clear message.
@@ -1510,18 +1465,19 @@ class EZBak:
             self.rebuild_storage_locations = True
 
             logger.trace("Creating new backup")
-            result = self._create_tmp_backup_file(sources)
-            if result is None:
+            staged = self._create_tmp_backup_file(sources)
+            if staged is None:
                 logger.error("Backup creation aborted: temporary archive was not created")
                 raise BackupFailedError(["backup archive could not be created"])
 
-            tmp_backup, checksum = result
-            if checksum is not None:
-                logger.trace(f"Computed checksum of staged archive: {checksum}")
+            if staged.checksum is not None:
+                logger.trace(f"Computed checksum of staged archive: {staged.checksum}")
             try:
-                created_backups, write_failures = self._write_to_backends(tmp_backup, checksum)
+                created_backups, write_failures = self._write_to_backends(
+                    tmp_backup=staged.path, checksum=staged.checksum
+                )
             finally:
-                _remove_staged_path(tmp_backup)
+                _remove_staged_path(staged.path)
                 # Writing indexes the storage locations, so even a write that raised partway
                 # may have added backups the cached index does not hold.
                 logger.trace("Require storage location re-index on next call")
@@ -1541,8 +1497,8 @@ class EZBak:
             # Clean sources only on a fully successful run: for an S3-only run with bad
             # credentials this guard prevents deleting the only copy of the data.
             if self.settings.delete_source_after_backup:
-                for source in sources:
-                    delete_source_contents(source)
+                for source in staged.sources:
+                    delete_archived_entries(handle=source.handle, archived=source.archived)
 
             return created_backups
 

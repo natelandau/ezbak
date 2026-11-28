@@ -48,6 +48,11 @@ symlink. Give the real path instead. ezbak refuses symlinks here because the
 application that owns the data can replace a directory with a link to files that
 only ezbak can read.
 
+A source path must not be a local storage path, contain one, or sit inside one.
+ezbak rejects such a configuration at startup. A source that holds the storage
+directory puts every earlier archive into each new backup, and
+`delete_source_after_backup` then deletes the archives.
+
 `sqlite_paths` names the SQLite databases to snapshot through the online-backup
 API of SQLite instead of copying them as files. A database that a service holds
 open is then archived consistently. Each entry is a literal path or a glob
@@ -115,6 +120,15 @@ ignores any checksum file already in storage. See
     configured storage location reports a successful write. An S3-only run with
     bad credentials fails before this step, so it never deletes the only copy of
     your data.
+
+    ezbak deletes only the files that the backup archived. It keeps each file
+    that the backup skipped: files that `include_regex` or `exclude_regex` leave
+    out, [always-excluded files](../concepts/filtering.md#always-excluded-files),
+    symlinks, special files such as FIFOs and sockets, and files that the
+    application writes or replaces after ezbak reads them. A directory stays if
+    it still holds one of these files. A source directory itself always stays.
+    A SQLite database in `sqlite_paths` is deleted with its journal files,
+    because the archive holds its snapshot.
 
 ## Retention
 

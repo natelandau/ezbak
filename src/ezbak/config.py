@@ -16,6 +16,7 @@ from ezbak.constants import (
     BackupType,
     LogLevel,
 )
+from ezbak.mounts import is_within, read_mount_table
 from ezbak.retention import RetentionPolicyManager
 from ezbak.sqlite import (
     containing_source_paths,
@@ -169,6 +170,45 @@ def validate_sqlite_path(entry: Path, *, source_paths: list[Path]) -> None:
         raise ValueError(msg)
 
 
+# Text in the error raised for a source path that overlaps a local storage path.
+SOURCE_OVERLAPS_STORAGE: str = "a source path must not be, contain, or lie inside a storage path"
+
+
+def validate_sources_clear_of_storage(
+    source_paths: list[Path] | None, *, storage_paths: list[Path] | None
+) -> None:
+    """Reject a source that overlaps a local storage location before any backup reads it.
+
+    A source holding a storage path archives every earlier archive into each new backup, and
+    deleting the source after the backup then deletes the storage directory with them. A
+    source inside a storage path lets backups of the source and pruning of storage act on the
+    same files. The check compares device+inode and the mount table, so two container mounts
+    of one host directory are caught even when their paths differ.
+
+    Args:
+        source_paths (list[Path] | None): The configured backup source paths.
+        storage_paths (list[Path] | None): The configured local storage paths.
+
+    Raises:
+        ValueError: If a source path is, contains, or lies inside a storage path.
+    """
+    if not source_paths or not storage_paths:
+        return
+    mounts = read_mount_table()
+    resolved_storage = [path.expanduser().resolve() for path in storage_paths]
+    for source_path in source_paths:
+        source = source_path.expanduser().resolve()
+        for storage in resolved_storage:
+            if is_within(inner=storage, outer=source, mounts=mounts) or is_within(
+                inner=source, outer=storage, mounts=mounts
+            ):
+                msg = (
+                    f"Source path '{source}' overlaps storage path '{storage}': "
+                    f"{SOURCE_OVERLAPS_STORAGE}"
+                )
+                raise ValueError(msg)
+
+
 class BackupConfig(BaseModel):
     """Validated configuration for a set of ezbak backups.
 
@@ -295,6 +335,8 @@ class BackupConfig(BaseModel):
         if not self.storage_paths and not self.aws_s3_bucket_name:
             msg = "No storage configured: set storage_paths and/or aws_s3_bucket_name"
             raise ValueError(msg)
+
+        validate_sources_clear_of_storage(self.source_paths, storage_paths=self.storage_paths)
 
         if self.sqlite_paths:
             # A repeated database would be snapshotted twice and added to the archive twice.

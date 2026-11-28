@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import errno
 import os
-import shutil
 import stat
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
@@ -68,6 +67,71 @@ class SourceHandle:
     fd: int
     parent_fd: int
     is_dir: bool
+
+
+@dataclass(slots=True)
+class ArchivedEntry:
+    """A regular file or directory the walk added to the archive, with the inode it read.
+
+    Cleanup after a backup deletes only these entries, and only while each name still
+    points at the recorded inode, so it never removes a file the archive does not hold.
+    A directory holds the entries archived from inside it, keyed by name.
+    """
+
+    device: int
+    inode: int
+    children: dict[str, ArchivedEntry] | None
+    # Size and modification time of a file as the walk read it, so cleanup keeps a file
+    # rewritten in place. None for a directory, whose times change as cleanup empties it,
+    # and for a live database the archive holds as a snapshot taken before this record.
+    size_and_mtime_ns: tuple[int, int] | None = None
+
+    @classmethod
+    def from_stat(cls, st: os.stat_result, *, compare_content: bool = False) -> ArchivedEntry:
+        """Record an archived file or directory from the stat result of the descriptor read.
+
+        Args:
+            st (os.stat_result): The entry's stat result, taken before its data was read.
+            compare_content (bool): Whether cleanup also requires a regular file's size and
+                modification time to be unchanged.
+
+        Returns:
+            ArchivedEntry: The entry's identity, with no children yet.
+        """
+        is_dir = stat.S_ISDIR(st.st_mode)
+        return cls(
+            device=st.st_dev,
+            inode=st.st_ino,
+            children={} if is_dir else None,
+            size_and_mtime_ns=(st.st_size, st.st_mtime_ns)
+            if compare_content and not is_dir
+            else None,
+        )
+
+    @property
+    def is_dir(self) -> bool:
+        """Whether the entry is a directory."""
+        return self.children is not None
+
+    def matches(self, st: os.stat_result) -> bool:
+        """Check that a fresh lstat shows the same inode and type the walk archived.
+
+        Args:
+            st (os.stat_result): The entry's current lstat result.
+
+        Returns:
+            bool: True if the entry was neither replaced nor rewritten since the walk.
+        """
+        expected_type = stat.S_ISDIR if self.is_dir else stat.S_ISREG
+        return (
+            expected_type(st.st_mode)
+            and st.st_dev == self.device
+            and st.st_ino == self.inode
+            and (
+                self.size_and_mtime_ns is None
+                or self.size_and_mtime_ns == (st.st_size, st.st_mtime_ns)
+            )
+        )
 
 
 class _DescriptorFile:
@@ -231,7 +295,9 @@ def _add_from_descriptor(
     return tarinfo
 
 
-def add_regular_file(tar: tarfile.TarFile, *, fd: int, path: Path, arcname: str) -> None:
+def add_regular_file(
+    tar: tarfile.TarFile, *, fd: int, path: Path, arcname: str, record: bool
+) -> ArchivedEntry | None:
     """Add an open regular file to the archive, reading metadata and data from its descriptor.
 
     Args:
@@ -239,8 +305,40 @@ def add_regular_file(tar: tarfile.TarFile, *, fd: int, path: Path, arcname: str)
         fd (int): Descriptor of the regular file.
         path (Path): The file's path, used in logs.
         arcname (str): The member name in the archive.
+        record (bool): Whether to return what was archived, for cleanup after the backup.
+
+    Returns:
+        ArchivedEntry | None: The file as archived, or None if it was skipped or `record`
+            is False.
     """
-    _add_from_descriptor(tar, fd=fd, path=path, arcname=arcname)
+    read_stat = os.fstat(fd) if record else None
+    if _add_from_descriptor(tar, fd=fd, path=path, arcname=arcname) is None or read_stat is None:
+        return None
+    return ArchivedEntry.from_stat(read_stat, compare_content=True)
+
+
+@dataclass(frozen=True)
+class EntrySelection:
+    """Decide which entries of a directory walk the archive holds.
+
+    Attributes:
+        keep_file (ArchiveNameFilter): Decide by archive name whether to archive a
+            non-directory entry.
+        snapshot_names (frozenset[str]): Archive names of live SQLite files the archive
+            holds as a snapshot instead. The walk skips them but records them, so cleanup
+            deletes them with the rest of the source.
+    """
+
+    keep_file: ArchiveNameFilter
+    snapshot_names: frozenset[str] = frozenset()
+
+
+@dataclass(frozen=True)
+class _DirectoryWalk:
+    """The settings shared by every level of one source walk."""
+
+    tar: tarfile.TarFile
+    selection: EntrySelection
 
 
 def add_directory_contents(
@@ -249,35 +347,56 @@ def add_directory_contents(
     dir_fd: int,
     dir_path: Path,
     arcname_prefix: str,
-    keep_file: ArchiveNameFilter,
-) -> None:
+    selection: EntrySelection,
+    record: bool,
+) -> ArchivedEntry | None:
     """Recursively add every entry below an open directory, never following a symlink.
 
     Each entry is opened relative to its parent's descriptor with O_NOFOLLOW, and its
     archive metadata and data come from that descriptor. An entry swapped for a symlink
     mid-walk fails to open and is skipped instead of being read through the link. Every
-    directory is walked; a file that `keep_file` rejects is never opened.
+    directory is walked; a file that the selection rejects is never opened.
 
     Args:
         tar (tarfile.TarFile): The open archive.
         dir_fd (int): Descriptor of the directory to walk.
         dir_path (Path): The directory's path, used in logs and filter paths.
         arcname_prefix (str): Archive name of the directory, or "" to add entries at the top.
-        keep_file (ArchiveNameFilter): Decide by archive name whether to archive a
-            non-directory entry.
+        selection (EntrySelection): Which entries the archive holds.
+        record (bool): Whether to return what was archived, for cleanup after the backup.
+            A run that keeps its sources skips the record, which grows with every file.
+
+    Returns:
+        ArchivedEntry | None: The directory with everything archived below it, or None when
+            `record` is False.
     """
+    walk = _DirectoryWalk(tar=tar, selection=selection)
+    root = ArchivedEntry.from_stat(os.fstat(dir_fd)) if record else None
+    _walk_directory(
+        walk, dir_fd=dir_fd, dir_path=dir_path, arcname_prefix=arcname_prefix, node=root
+    )
+    return root
+
+
+def _walk_directory(
+    walk: _DirectoryWalk,
+    *,
+    dir_fd: int,
+    dir_path: Path,
+    arcname_prefix: str,
+    node: ArchivedEntry | None,
+) -> None:
     # scandir's directory-entry type rules out symlinks and special files without a stat.
     with os.scandir(dir_fd) as listing:
         entries = sorted(listing, key=lambda entry: entry.name)
     for entry in entries:
-        arcname = f"{arcname_prefix}/{entry.name}" if arcname_prefix else entry.name
         _add_entry(
-            tar,
+            walk,
             dir_fd=dir_fd,
             entry=entry,
             path=dir_path / entry.name,
-            arcname=arcname,
-            keep_file=keep_file,
+            arcname=f"{arcname_prefix}/{entry.name}" if arcname_prefix else entry.name,
+            parent=node,
         )
 
 
@@ -309,18 +428,35 @@ def _open_entry(
     return os.open(entry.name, NO_FOLLOW_READ_FLAGS, dir_fd=dir_fd)
 
 
+def _record_snapshot_file(*, dir_fd: int, name: str, parent: ArchivedEntry) -> None:
+    try:
+        st = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
+    except FileNotFoundError:
+        return
+    if stat.S_ISREG(st.st_mode) and parent.children is not None:
+        parent.children[name] = ArchivedEntry.from_stat(st)
+
+
 def _add_entry(
-    tar: tarfile.TarFile,
+    walk: _DirectoryWalk,
     *,
     dir_fd: int,
     entry: os.DirEntry[str],
     path: Path,
     arcname: str,
-    keep_file: ArchiveNameFilter,
+    parent: ArchivedEntry | None,
 ) -> None:
+    if arcname in walk.selection.snapshot_names and entry.is_file(follow_symlinks=False):
+        if parent is not None:
+            _record_snapshot_file(dir_fd=dir_fd, name=entry.name, parent=parent)
+        return
     try:
         fd = _open_entry(
-            dir_fd=dir_fd, entry=entry, path=path, arcname=arcname, keep_file=keep_file
+            dir_fd=dir_fd,
+            entry=entry,
+            path=path,
+            arcname=arcname,
+            keep_file=walk.selection.keep_file,
         )
     except OSError as e:
         if e.errno in _REPLACED_ERRNOS:
@@ -331,59 +467,135 @@ def _add_entry(
         return
 
     try:
-        added = _add_from_descriptor(tar, fd=fd, path=path, arcname=arcname)
-        if added is not None and added.isdir():
-            add_directory_contents(
-                tar, dir_fd=fd, dir_path=path, arcname_prefix=arcname, keep_file=keep_file
+        # Stat before the read, so a write that lands during the read keeps the file.
+        read_stat = os.fstat(fd) if parent is not None else None
+        added = _add_from_descriptor(walk.tar, fd=fd, path=path, arcname=arcname)
+        if added is None:
+            return
+        node = None
+        if parent is not None and parent.children is not None and read_stat is not None:
+            node = parent.children[entry.name] = ArchivedEntry.from_stat(
+                read_stat, compare_content=True
             )
+        if added.isdir():
+            _walk_directory(walk, dir_fd=fd, dir_path=path, arcname_prefix=arcname, node=node)
     finally:
         os.close(fd)
 
 
-def delete_source_contents(handle: SourceHandle) -> None:
-    """Delete an opened source: every entry inside a directory, or the file itself.
+def delete_archived_entries(handle: SourceHandle, archived: ArchivedEntry | None) -> None:
+    """Delete the parts of an opened source that the backup archived, and nothing else.
 
     Deletion goes through the descriptors opened at the start of the run, so it acts on the
-    directory or file that was archived, whatever now sits at the path. A directory is
-    emptied completely, including entries the filters left out of the archive. A failure
-    to remove one entry is logged and the rest are still removed, because the backup itself
-    already succeeded.
+    directory or file that was archived, whatever now sits at the path. Each archived file
+    is unlinked only while its name still points at the inode the walk read, with the size
+    and modification time the walk saw. Each archived
+    directory is removed only once it is empty, so a file the filters left out, a symlink,
+    a special file, or a file written after the walk keeps its directory. A source
+    directory itself is never removed. A failure to remove one entry is logged and the rest
+    are still removed, because the backup itself already succeeded.
 
     Args:
         handle (SourceHandle): The source opened for this run.
+        archived (ArchivedEntry | None): What the walk archived from this source, or None
+            when the backup left a file source out.
     """
+    if archived is None:
+        logger.info(f"Keep source the backup left out: {escape_control_chars(handle.path)}")
+        return
     if handle.is_dir:
-        for name in os.listdir(handle.fd):  # ruff:ignore[os-listdir]
-            _delete_entry(dir_fd=handle.fd, name=name, path=handle.path / name)
-        logger.info(f"Cleaned source: {handle.path}")
+        _delete_children(dir_fd=handle.fd, directory=archived, path=handle.path)
+        logger.info(f"Cleaned source: {escape_control_chars(handle.path)}")
         return
+    if _delete_file(
+        dir_fd=handle.parent_fd, name=handle.path.name, entry=archived, path=handle.path
+    ):
+        logger.info(f"Deleted source: {escape_control_chars(handle.path)}")
 
-    name = handle.path.name
+
+def _log_delete_failed(*, path: Path, error: OSError) -> None:
+    logger.error(f"Failed to delete source entry {escape_control_chars(path)}: {error}")
+
+
+def _log_replaced(path: Path) -> None:
+    logger.warning(
+        f"Keep source entry changed or replaced after the backup: {escape_control_chars(path)}"
+    )
+
+
+def _log_vanished(path: Path) -> None:
+    logger.debug(f"Source entry already removed: {escape_control_chars(path)}")
+
+
+def _is_unchanged(*, dir_fd: int, name: str, entry: ArchivedEntry, path: Path) -> bool:
+    """Check by lstat that `name` still points at the inode the walk archived.
+
+    Returns:
+        bool: True if the entry is still the one archived; False if it is gone, replaced,
+            or cannot be read.
+    """
     try:
-        current = os.stat(name, dir_fd=handle.parent_fd, follow_symlinks=False)
+        current = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
     except FileNotFoundError:
-        logger.warning(f"Source already removed: {handle.path}")
-        return
-    if not os.path.samestat(current, os.fstat(handle.fd)):
-        logger.error(f"Refuse to delete {handle.path}: it was replaced after the backup")
-        return
-    try:
-        os.unlink(name, dir_fd=handle.parent_fd)
+        _log_vanished(path)
+        return False
     except OSError as e:
-        logger.error(f"Failed to delete source {handle.path}: {e}")
-        return
-    logger.info(f"Deleted source: {handle.path}")
+        _log_delete_failed(path=path, error=e)
+        return False
+    if not entry.matches(current):
+        _log_replaced(path)
+        return False
+    return True
 
 
-def _delete_entry(*, dir_fd: int, name: str, path: Path) -> None:
+def _delete_file(*, dir_fd: int, name: str, entry: ArchivedEntry, path: Path) -> bool:
+    if not _is_unchanged(dir_fd=dir_fd, name=name, entry=entry, path=path):
+        return False
     try:
-        st = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
-        if stat.S_ISDIR(st.st_mode):
-            # Descriptor-based rmtree refuses to descend through a symlink swapped in mid-delete.
-            shutil.rmtree(name, dir_fd=dir_fd)
+        os.unlink(name, dir_fd=dir_fd)
+    except OSError as e:
+        _log_delete_failed(path=path, error=e)
+        return False
+    return True
+
+
+def _delete_children(*, dir_fd: int, directory: ArchivedEntry, path: Path) -> None:
+    for name, child in (directory.children or {}).items():
+        if child.is_dir:
+            _delete_directory(dir_fd=dir_fd, name=name, entry=child, path=path / name)
         else:
-            os.unlink(name, dir_fd=dir_fd)
+            _delete_file(dir_fd=dir_fd, name=name, entry=child, path=path / name)
+
+
+def _delete_directory(*, dir_fd: int, name: str, entry: ArchivedEntry, path: Path) -> None:
+    try:
+        child_fd = os.open(name, _DIR_OPEN_FLAGS, dir_fd=dir_fd)
     except FileNotFoundError:
+        _log_vanished(path)
         return
     except OSError as e:
-        logger.error(f"Failed to delete source entry {escape_control_chars(path)}: {e}")
+        # O_NOFOLLOW and O_DIRECTORY fail on a directory swapped for a symlink or a file.
+        if e.errno in _REPLACED_ERRNOS:
+            _log_replaced(path)
+        else:
+            _log_delete_failed(path=path, error=e)
+        return
+    try:
+        if not entry.matches(os.fstat(child_fd)):
+            _log_replaced(path)
+            return
+        _delete_children(dir_fd=child_fd, directory=entry, path=path)
+    finally:
+        os.close(child_fd)
+
+    if not _is_unchanged(dir_fd=dir_fd, name=name, entry=entry, path=path):
+        return
+    try:
+        os.rmdir(name, dir_fd=dir_fd)
+    except OSError as e:
+        if e.errno in {errno.ENOTEMPTY, errno.EEXIST}:
+            logger.debug(
+                f"Keep source directory holding unarchived entries: {escape_control_chars(path)}"
+            )
+            return
+        _log_delete_failed(path=path, error=e)

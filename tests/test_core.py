@@ -27,6 +27,7 @@ from ezbak.storage.local import LocalBackend
 from tests.helpers import (
     SEEDED_MARKER,
     make_db,
+    relative_tree,
     row_count,
     seed_backups,
     values,
@@ -126,7 +127,7 @@ def test_index_skips_files_that_are_not_backups_of_the_set(tmp_path, foreign_nam
     """Verify a file that is not one of the set's backups never becomes a backup or breaks indexing."""
     # Given a 'gitea' backup beside a foreign archive in the same storage location
     seed_backups(tmp_path, ["gitea-20260709T131941.tgz", foreign_name])
-    app = ezbak(name="gitea", source_paths=[tmp_path], storage_paths=[tmp_path])
+    app = ezbak(name="gitea", storage_paths=[tmp_path])
 
     # When listing backups and selecting the latest
     names = {b.name for b in app.list_backups()}
@@ -142,7 +143,7 @@ def test_index_logs_a_storage_name_with_a_newline_on_one_line(tmp_path):
     """Verify a file name holding a newline cannot forge an extra log line."""
     # Given a storage location holding a foreign file whose name carries a forged log line
     seed_backups(tmp_path, ["gitea-20260709T131941.tgz", "gitea-junk\nERROR | forged.tgz"])
-    app = ezbak(name="gitea", source_paths=[tmp_path], storage_paths=[tmp_path])
+    app = ezbak(name="gitea", storage_paths=[tmp_path])
     messages: list[str] = []
     logger.add(messages.append, level="WARNING", format="{message}")
 
@@ -163,7 +164,7 @@ def test_index_reads_the_timestamp_after_a_timestamp_shaped_set_name(tmp_path):
     older = f"{set_name}-20250101T000000.tgz"
     newer = f"{set_name}-20260101T000000.tgz"
     seed_backups(tmp_path, [older, newer])
-    app = ezbak(name=set_name, source_paths=[tmp_path], storage_paths=[tmp_path])
+    app = ezbak(name=set_name, storage_paths=[tmp_path])
 
     # When listing backups and selecting the latest
     names = {b.name for b in app.list_backups()}
@@ -195,7 +196,7 @@ def test_sets_sharing_a_storage_directory_never_touch_each_other(
     own = [f"{set_name}-20250101T000000.tgz", f"{set_name}-20250102T000000.tgz"]
     other = [f"{other_set_name}-20250103T000000.tgz", f"{other_set_name}-20250104T000000.tgz"]
     seed_backups(directory=storage, names=own + other, with_sidecars=True)
-    app = ezbak(name=set_name, source_paths=[tmp_path], storage_paths=[storage], keep_last=1)
+    app = ezbak(name=set_name, storage_paths=[storage], keep_last=1)
 
     # When listing, then only the set's own backups appear
     assert sorted(b.name for b in app.list_backups()) == [Path(name).name for name in own]
@@ -215,7 +216,7 @@ def test_index_raises_for_an_unknown_timezone(tmp_path):
     """Verify a misconfigured tz fails loudly instead of hiding every backup as foreign."""
     # Given a valid backup and a timezone name that does not exist
     seed_backups(tmp_path, ["gitea-20260709T131941.tgz"])
-    app = ezbak(name="gitea", source_paths=[tmp_path], storage_paths=[tmp_path], tz="Not/AZone")
+    app = ezbak(name="gitea", storage_paths=[tmp_path], tz="Not/AZone")
 
     # When listing backups
     # Then the timezone error surfaces
@@ -258,9 +259,7 @@ def test_latest_backup_compares_legacy_and_utc_names_as_instants(tmp_path):
     """Verify a legacy local-time name and a UTC name order by the moment each was made."""
     # Given a legacy name at 01:30 EDT (05:30 UTC) and a UTC name at 06:00 UTC (01:00 EST)
     seed_backups(tmp_path, ["test-20261101T013000.tgz", "test-20261101T060000Z.tgz"])
-    app = ezbak(
-        name="test", source_paths=[tmp_path], storage_paths=[tmp_path], tz="America/New_York"
-    )
+    app = ezbak(name="test", storage_paths=[tmp_path], tz="America/New_York")
 
     # When listing backups and finding the newest
     listed = [backup.name for backup in app.list_backups()]
@@ -343,7 +342,7 @@ def test_get_backup_as_of_selects_newest_at_or_before(tmp_path, timestamps, as_o
     """Verify the newest backup at or before the end of the named period is selected."""
     # Given backups at the listed timestamps
     seed_backups(tmp_path, [f"test-{ts}.tgz" for ts in timestamps])
-    app = ezbak(name="test", source_paths=[tmp_path], storage_paths=[tmp_path])
+    app = ezbak(name="test", storage_paths=[tmp_path])
 
     # When selecting as of the given point in time
     selected = app.get_backup_as_of(as_of)
@@ -360,7 +359,7 @@ def test_get_backup_as_of_selects_newest_at_or_before(tmp_path, timestamps, as_o
 def test_get_backup_as_of_malformed_raises(tmp_path, as_of):
     """Verify a malformed point in time raises ConfigurationError."""
     # Given any configured app
-    app = ezbak(name="test", source_paths=[tmp_path], storage_paths=[tmp_path])
+    app = ezbak(name="test", storage_paths=[tmp_path])
 
     # When passing a malformed value
     # Then a ConfigurationError is raised
@@ -390,9 +389,7 @@ def test_restore_backup_selects_backup(tmp_path, restore_dir, restore_date, expl
         tmp_path,
         ["test-20250101T120000.tgz", "test-20250102T090000.tgz", "test-20250103T090000.tgz"],
     )
-    app = ezbak(
-        name="test", source_paths=[tmp_path], storage_paths=[tmp_path], restore_date=restore_date
-    )
+    app = ezbak(name="test", storage_paths=[tmp_path], restore_date=restore_date)
     backup = next(b for b in app.list_backups() if b.name == explicit) if explicit else None
 
     # When restoring
@@ -407,7 +404,7 @@ def test_restore_backup_restore_date_unresolvable_returns_no_backup(tmp_path, re
     """Verify an unresolvable restore_date fails instead of restoring the latest."""
     # Given a backup and a restore_date before it
     seed_backups(tmp_path, ["test-20250102T090000.tgz"])
-    app = ezbak(name="test", source_paths=[tmp_path], storage_paths=[tmp_path], restore_date="2024")
+    app = ezbak(name="test", storage_paths=[tmp_path], restore_date="2024")
 
     # When restoring
     result = app.restore_backup(restore_dir)
@@ -734,7 +731,7 @@ def test_archive_name_filter_excludes_a_live_database_under_a_root_source(tmp_pa
     # Given a backup whose exclusion set names a database directly under a root source path
     dest = tmp_path / "dest"
     dest.mkdir()
-    backup = ezbak(name="test", source_paths=[tmp_path], storage_paths=[dest])
+    backup = ezbak(name="test", storage_paths=[dest])
 
     # When building the archive-name filter for that source without stripping
     keep_file = backup._archive_name_filter(
@@ -922,3 +919,96 @@ def test_restore_empty_bucket_still_reports_no_backup(make_s3_app, restore_dir) 
 
     # When restoring, then the fresh-deployment path is intact
     assert app.restore_backup(restore_path=restore_dir) is RestoreOutcome.NO_BACKUP
+
+
+def test_delete_source_after_backup_deletes_only_archived_entries(data_tree):
+    """Verify cleanup removes what the archive holds and keeps every entry the backup skipped."""
+    # Given a source holding archived files beside a regex-excluded file, an always-excluded
+    # name, a symlink, a FIFO, and a directory whose only file is excluded
+    src, dest = data_tree
+    (src / "archived.txt").write_text("archived")
+    (src / "nested").mkdir()
+    (src / "nested" / "archived.txt").write_text("archived")
+    (src / "excluded.log").write_text("excluded")
+    (src / ".DS_Store").write_text("cruft")
+    (src / "link").symlink_to(src / "archived.txt")
+    os.mkfifo(src / "pipe")
+    (src / "logs").mkdir()
+    (src / "logs" / "excluded.log").write_text("excluded")
+    app = ezbak(
+        name="test",
+        source_paths=[src],
+        storage_paths=[dest],
+        exclude_regex=r"\.log$",
+        delete_source_after_backup=True,
+    )
+
+    # When backing up
+    app.create_backup()
+
+    # Then only the skipped entries remain, and the archive holds what was deleted
+    assert relative_tree(src) == {
+        Path(name)
+        for name in ("excluded.log", ".DS_Store", "link", "pipe", "logs", "logs/excluded.log")
+    }
+    assert sorted(_archive_file_members(dest)) == [
+        "data/archived.txt",
+        "data/nested/archived.txt",
+    ]
+
+
+def test_delete_source_after_backup_keeps_entries_written_after_the_walk(data_tree, mocker):
+    """Verify a file added, replaced, or rewritten after the walk read it is not deleted."""
+    # Given a source whose application writes new files, replaces an archived one, and
+    # appends to another in place while the archive is copied to storage
+    src, dest = data_tree
+    (src / "replaced.txt").write_text("archived")
+    (src / "rewritten.txt").write_text("archived")
+    (src / "nested").mkdir()
+    (src / "nested" / "archived.txt").write_text("archived")
+    app = ezbak(
+        name="test", source_paths=[src], storage_paths=[dest], delete_source_after_backup=True
+    )
+    write_to_backends = app._write_to_backends
+
+    def write_during_backup(
+        tmp_backup: Path, checksum: str | None
+    ) -> tuple[list[Backup], list[str]]:
+        (src / "replaced.txt").unlink()
+        (src / "replaced.txt").write_text("replacement")
+        (src / "nested" / "new.txt").write_text("new")
+        with (src / "rewritten.txt").open("a") as rewritten:
+            rewritten.write(" and appended")
+        return write_to_backends(tmp_backup, checksum)
+
+    mocker.patch.object(app, "_write_to_backends", side_effect=write_during_backup)
+
+    # When backing up
+    app.create_backup()
+
+    # Then the new, replaced, and rewritten files survive with the directory that holds them
+    assert relative_tree(src) == {
+        Path("replaced.txt"),
+        Path("rewritten.txt"),
+        Path("nested"),
+        Path("nested/new.txt"),
+    }
+    assert (src / "replaced.txt").read_text() == "replacement"
+
+
+def test_delete_source_after_backup_deletes_a_snapshotted_database(make_sqlite_app, data_tree):
+    """Verify a database archived as a snapshot is deleted with its journal files.
+
+    A journal left behind would be replayed into the next database created at that path.
+    """
+    # Given a source holding a WAL database with an uncheckpointed -wal
+    src, _ = data_tree
+    write_uncheckpointed(src / "app.db", "live")
+    assert (src / "app.db-wal").exists()
+    app = make_sqlite_app(sqlite_paths=[src / "app.db"], delete_source_after_backup=True)
+
+    # When backing up
+    app.create_backup()
+
+    # Then the database and its journal files are gone
+    assert not any(src.iterdir())

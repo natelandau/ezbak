@@ -240,9 +240,7 @@ def test_prune_keep_last(legacy_backups):
     """Verify that backups are pruned correctly."""
     # Backwards-compat guard: seeds legacy period-labeled filenames on purpose; do not modernize.
     # Given: A backup manager keeping the last three backups
-    backup_manager = ezbak(
-        name="test", source_paths=[legacy_backups], storage_paths=[legacy_backups], keep_last=3
-    )
+    backup_manager = ezbak(name="test", storage_paths=[legacy_backups], keep_last=3)
 
     # When: Pruning
     backup_manager.prune_backups()
@@ -267,9 +265,7 @@ def test_prune_returns_confirmed_deletions(tmp_path):
     ]
     for filename in filenames:
         Path(tmp_path / filename).touch()
-    backup_manager = ezbak(
-        name="test", source_paths=[tmp_path], storage_paths=[tmp_path], keep_last=2
-    )
+    backup_manager = ezbak(name="test", storage_paths=[tmp_path], keep_last=2)
 
     # When pruning
     deleted = backup_manager.prune_backups()
@@ -284,9 +280,7 @@ def test_prune_dry_run(legacy_backups):
     """Verify a dry run reports prune targets without deleting anything."""
     # Backwards-compat guard: seeds legacy period-labeled filenames on purpose; do not modernize.
     # Given: A backup manager with a count-based retention policy
-    backup_manager = ezbak(
-        name="test", source_paths=[legacy_backups], storage_paths=[legacy_backups], keep_last=3
-    )
+    backup_manager = ezbak(name="test", storage_paths=[legacy_backups], keep_last=3)
 
     # When: pruning runs in dry-run mode
     targets = backup_manager.prune_backups(dry_run=True)
@@ -301,7 +295,7 @@ def test_prune_all_zero_policy_refuses(tmp_path):
     # Given two backups and a policy that would keep zero
     for stamp in ("20250102T090000", "20250101T090000"):
         (tmp_path / f"test-{stamp}-daily.tgz").touch()
-    app = ezbak(name="test", source_paths=[tmp_path], storage_paths=[tmp_path], keep_last=0)
+    app = ezbak(name="test", storage_paths=[tmp_path], keep_last=0)
 
     # When pruning (must not raise)
     deleted = app.prune_backups()
@@ -316,9 +310,7 @@ def test_prune_mixed_zero_and_positive_policy(tmp_path):
     # Given daily backups over four days and a policy with keep_last=0
     for stamp in ("20250104T090000", "20250103T090000", "20250102T090000", "20250101T090000"):
         (tmp_path / f"test-{stamp}-daily.tgz").touch()
-    app = ezbak(
-        name="test", source_paths=[tmp_path], storage_paths=[tmp_path], keep_last=0, keep_daily=2
-    )
+    app = ezbak(name="test", storage_paths=[tmp_path], keep_last=0, keep_daily=2)
 
     # When pruning (must not trip the all-zero safety floor)
     deleted = app.prune_backups()
@@ -332,9 +324,7 @@ def test_prune_mixed_zero_and_positive_policy(tmp_path):
 def test_prune_no_policy(legacy_backups):
     """Verify pruning with no retention policy deletes nothing."""
     # Given: A backup manager with no retention policy
-    backup_manager = ezbak(
-        name="test", source_paths=[legacy_backups], storage_paths=[legacy_backups]
-    )
+    backup_manager = ezbak(name="test", storage_paths=[legacy_backups])
 
     # When: Pruning
     deleted = backup_manager.prune_backups()
@@ -382,9 +372,7 @@ def test_prune_missing_file(tmp_path, mocker):
     mocker.patch.object(LocalBackend, "index", autospec=True, side_effect=index_then_vanish)
 
     # Given: A backup manager configured with test parameters
-    backup_manager = ezbak(
-        name="test", source_paths=[tmp_path], storage_paths=[tmp_path], keep_last=2
-    )
+    backup_manager = ezbak(name="test", storage_paths=[tmp_path], keep_last=2)
 
     # When: pruning runs with the phantom (oldest) targeted for deletion
     deleted = backup_manager.prune_backups()
@@ -803,7 +791,7 @@ def test_restore_into_storage_path_is_rejected(filesystem, backed_up, tmp_path, 
         f"36 25 8:1 /srv/app {escaped_app_data} rw - ext4 /dev/sda1 rw\n"
         f"37 25 8:1 /srv/app/backups {storage.resolve()} rw - ext4 /dev/sda1 rw\n"
     )
-    monkeypatch.setattr("ezbak.core._MOUNTINFO_PATH", mount_table)
+    monkeypatch.setattr("ezbak.mounts._MOUNTINFO_PATH", mount_table)
     with pytest.raises(ConfigurationError):
         mgr.restore_backup(app_data, clean_before_restore=clean)
 

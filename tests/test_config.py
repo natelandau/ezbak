@@ -7,7 +7,7 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
-from ezbak.config import BackupConfig, coerce_path_list
+from ezbak.config import SOURCE_OVERLAPS_STORAGE, BackupConfig, coerce_path_list
 from ezbak.env import EnvConfig
 
 # Builds (source_paths, sqlite_paths) for a config from a scratch directory
@@ -246,3 +246,29 @@ def test_backupconfig_rejects_sqlite_paths(tmp_path, case: SqliteCase):
         BackupConfig(
             name="x", storage_paths=["/tmp"], source_paths=source_paths, sqlite_paths=sqlite_paths
         )
+
+
+@pytest.mark.parametrize(
+    ("source", "storage"),
+    [
+        pytest.param("data", "data", id="same-path"),
+        pytest.param("data", "data/backups", id="source-contains-storage"),
+        pytest.param("data/app", "data", id="source-inside-storage"),
+        pytest.param("data/../data/app", "data/./", id="unnormalized-paths"),
+        pytest.param("data", "link-to-app", id="storage-symlinked-into-source"),
+    ],
+)
+def test_backupconfig_rejects_source_overlapping_storage(tmp_path, source, storage):
+    """Verify a source that is, holds, or sits in a storage path fails at construction.
+
+    Backing up such a source archives the earlier archives, and deleting the source after
+    the backup deletes the storage directory with them.
+    """
+    # Given a source path and a storage path that overlap
+    (tmp_path / "data" / "app").mkdir(parents=True)
+    (tmp_path / "link-to-app").symlink_to(tmp_path / "data" / "app")
+
+    # When constructing the config
+    # Then validation names the overlap
+    with pytest.raises(ValidationError, match=SOURCE_OVERLAPS_STORAGE):
+        BackupConfig(name="x", source_paths=[tmp_path / source], storage_paths=[tmp_path / storage])
