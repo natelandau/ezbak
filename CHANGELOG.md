@@ -1,3 +1,57 @@
+## v2.0.0 (2026-11-29)
+
+### BREAKING CHANGE
+
+- only the user that wrote a local backup, or
+root, can read it. Run the restore as the same user as the
+backup, or as root. Backups and directories that already exist
+keep their modes.
+- a restore path that is or contains a local
+storage location now fails, with or without
+--clean-before-restore. Restore into a path outside storage,
+or into a subdirectory of storage.
+- a backup that is a symlink in a local
+storage directory is no longer listed, restored, or pruned,
+and ezbak logs a warning for it. Replace each link with the
+archive file it points to.
+- a root container that drops the CHOWN,
+SETUID, or SETGID capability now fails to snapshot a
+database another user owns. Add those capabilities back, or
+run ezbak as the database owner.
+- a source path with a symlink in any
+component now fails the backup with a configuration
+error. Configure the real path instead. Device files and
+sockets inside a source are skipped with a warning.
+
+### Feat
+
+- **backup**: add an option to skip unchanged backups (#103)
+- **s3**: support server-side encryption for uploads (#102)
+
+### Fix
+
+- **backup**: name backups in UTC so DST cannot reorder them (#100)
+- **restore**: remove staging-named files on clean restore
+- **restore**: redo restores that did not finish (#99)
+- **restore**: refuse backups that cannot fit or run safely (#98)
+- **sqlite**: refuse a database swapped for a symlink (#97)
+- **config**: reject set names with control characters (#96)
+- **logging**: mask URL secrets and escape storage names (#94)
+- **backup**: refuse snapshots larger than free space (#93)
+- **storage**: limit sidecar size and stay inside storage (#90)
+- **s3**: work with a per-set IAM policy (#89)
+- **storage**: make local backups owner-only (#88)
+- **restore**: refuse restores into a path holding storage (#87)
+- **backup**: clean up and report failed backup runs (#86)
+- **sqlite**: bound the snapshot integrity check (#85)
+- **backup**: skip special files so backups restore (#84)
+- **storage**: stop sets from indexing other sets' backups (#83)
+- **storage**: refuse symlinks in local storage directories (#82)
+- **sqlite**: snapshot databases read-only, as their owner (#81)
+- **storage**: skip backups with impossible timestamps (#80)
+- **restore**: fail cleanly on a dangling hard link (#79)
+- **backup**: keep backups and deletions inside sources (#78)
+
 ## v1.5.1 (2026-08-01)
 
 ### Fix
