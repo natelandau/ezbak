@@ -100,6 +100,9 @@ SKIPPED_RESERVED_MEMBER_WARNING = "Skip restore of archive member with a name re
 # record padding and the 8-byte gzip trailer unread in an archive ezbak wrote.
 _MAX_TRAILING_ARCHIVE_BYTES = 1024 * 1024
 
+# gzip raises EOFError, which is neither a TarError nor an OSError, for a truncated stream
+_ARCHIVE_READ_ERRORS = (tarfile.TarError, OSError, EOFError)
+
 # The first release on each Python line with the fixes for CVE-2025-4517, CVE-2025-4330,
 # and CVE-2025-4138, which bypass the "data" extraction filter that restores rely on.
 # Python 3.14 shipped with them.
@@ -417,7 +420,7 @@ def _extract_archive(
         return
 
     hasher = hashlib.sha256()
-    extract_error: tarfile.TarError | OSError | None = None
+    extract_error: Exception | None = None
     with open_regular_file(tarfile_path) as raw:
         reader = HashingReader(fileobj=raw, hasher=hasher)
         try:
@@ -425,7 +428,7 @@ def _extract_archive(
             # the non-seekable HashingReader sees every compressed byte exactly once.
             with _FsyncTarFile.open(fileobj=cast("IO[bytes]", reader), mode="r:gz") as archive:
                 _extract_all(archive=archive, staging=staging)
-        except (tarfile.TarError, OSError) as e:
+        except _ARCHIVE_READ_ERRORS as e:
             extract_error = e
         # Drain whatever tarfile left unread so the digest spans the whole file:
         # the gzip trailer on success, or everything past a corrupt header on failure.
@@ -1388,7 +1391,7 @@ class EZBak:
                         expected_checksum=expected_checksum,
                         backup_name=backup.name,
                     )
-                except (tarfile.TarError, OSError) as e:
+                except _ARCHIVE_READ_ERRORS as e:
                     _fail_restore(f"Failed to extract backup archive: {tarfile_path}: {e}", e)
 
                 # chown the staging tree, not the destination: in overlay mode only the

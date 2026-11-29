@@ -1406,6 +1406,25 @@ def test_restore_rejects_digest_mismatch(filesystem, backed_up, restore_dir, tam
     assert not any(restore_dir.iterdir())
 
 
+@pytest.mark.parametrize("use_checksums", [True, False], ids=["checksum", "no-checksum"])
+def test_restore_rejects_truncated_archive(filesystem, restore_dir, use_checksums) -> None:
+    """Verify a truncated archive fails the restore with RestoreFailedError, not a crash."""
+    # Given: a backup whose archive lost its second half
+    src_dir, dest1, _ = filesystem
+    (src_dir / "foo.txt").write_bytes(os.urandom(64 * 1024))
+    app = ezbak(
+        name="test", source_paths=[src_dir], storage_paths=[dest1], use_checksums=use_checksums
+    )
+    app.create_backup()
+    archive = next(dest1.glob("*.tgz"))
+    archive.write_bytes(archive.read_bytes()[: archive.stat().st_size // 2])
+
+    # When/Then: the restore fails cleanly and leaves the restore path untouched
+    with pytest.raises(RestoreFailedError):
+        app.restore_backup(restore_path=restore_dir)
+    assert not any(restore_dir.iterdir())
+
+
 def test_restore_skips_verification_when_checksums_disabled(
     filesystem, backed_up, restore_dir
 ) -> None:
