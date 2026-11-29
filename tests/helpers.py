@@ -10,12 +10,16 @@ import tarfile
 import textwrap
 from collections.abc import Iterable
 from contextlib import closing
+from datetime import datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import boto3
 import pytest
+import time_machine
 from botocore.exceptions import ClientError
 
+from ezbak.backup import Backup
 from ezbak.checksums import format_sidecar, sidecar_name
 from ezbak.core import EZBak
 from ezbak.storage.s3 import S3Backend
@@ -209,3 +213,17 @@ def write_sidecar(archive: Path) -> None:
     archive.with_name(sidecar_name(archive.name)).write_text(
         format_sidecar(digest=digest, archive_name=archive.name)
     )
+
+
+def backup_at(app: EZBak, *, hour: int) -> list[Backup]:
+    """Run create_backup at a fixed hour on one frozen day, so each run gets its own name.
+
+    Args:
+        app (EZBak): The app to back up with.
+        hour (int): The hour of 2025-06-09, in UTC, to run at.
+
+    Returns:
+        list[Backup]: The backups the run wrote.
+    """
+    with time_machine.travel(datetime(2025, 6, 9, hour, tzinfo=ZoneInfo("UTC")), tick=False):
+        return app.create_backup()

@@ -391,6 +391,23 @@ class LocalBackend(StorageBackend):
         logger.info(f"Restoring backup from local: {backup.logging_name}")
         return backup.path
 
+    def archive_size(self, backup: Backup) -> int | None:  # ruff:ignore[no-self-use]
+        """Return the size of a local archive, or None if it cannot be read.
+
+        Args:
+            backup (Backup): The backup to measure.
+
+        Returns:
+            int | None: The archive size in bytes, or None if it is absent or unreadable.
+        """
+        if backup.path is None:
+            return None
+        try:
+            return backup.path.stat().st_size
+        except OSError as e:
+            logger.warning(f"Could not read the size of '{backup.logging_name}': {e}")
+            return None
+
     def _read_sidecar(self, backup: Backup) -> str | None:  # ruff:ignore[no-self-use]
         """Return the raw sidecar content next to a local archive, or None if unreadable.
 

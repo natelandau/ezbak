@@ -53,6 +53,7 @@ Create a backup archive of one or more sources.
 | `--sqlite-path` | | Path or glob pattern that matches SQLite databases inside a source path, to snapshot consistently instead of copying. Repeat for multiple entries. See [Match databases with a pattern](../concepts/sqlite.md#match-databases-with-a-pattern). | |
 | `--compression-level` | `-c` | gzip level, 1 to 9. | `6` |
 | `--use-checksums` / `--no-use-checksums` | | Write a `.sha256` checksum file for each backup, and verify it on restore. | `True` |
+| `--skip-unchanged` / `--no-skip-unchanged` | | Write no backup to a storage location whose newest backup has the same content. Requires checksums. | `False` |
 
 ```bash
 ezbak --name my-documents --storage ~/Backups create --source ~/Documents

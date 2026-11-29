@@ -293,7 +293,7 @@ class AWSService:
         logger.trace(f"S3: Read '{escape_control_chars(full_key)}' ({len(content)} bytes)")
         return content
 
-    def list_objects(self, prefix: str = "") -> list[str]:
+    def list_objects(self, prefix: str = "") -> dict[str, int]:
         """List all objects in the configured S3 bucket that start with the specified prefix.
 
         Discover files in the S3 bucket that match a specific prefix pattern. Use this method when you need to enumerate files for backup management, cleanup operations, or to find specific file patterns. The method automatically handles bucket path prefixes and provides efficient pagination for large buckets.
@@ -302,21 +302,23 @@ class AWSService:
             prefix (str, optional): The name prefix to filter by, relative to bucket_path. If empty, return all objects under bucket_path.
 
         Returns:
-            list[str]: The matching object names, relative to bucket_path. Botocore
-                errors propagate to the caller, so an empty list always means "no matching
-                objects" and never "the listing failed".
+            dict[str, int]: Each matching object name, relative to bucket_path, mapped to
+                its size in bytes. Botocore errors propagate to the caller, so an empty
+                result always means "no matching objects" and never "the listing failed".
         """
         full_prefix = self.build_full_key(prefix)
-        object_keys: list[str] = []
+        object_sizes: dict[str, int] = {}
 
         logger.trace(f"S3: Attempting to list objects with prefix '{full_prefix}'")
         paginator = self.s3.get_paginator("list_objects_v2")
         pages = paginator.paginate(Bucket=self.bucket, Prefix=full_prefix)
         for page in pages:
-            object_keys.extend(self._relative_name(obj["Key"]) for obj in page.get("Contents", []))
+            object_sizes.update(
+                (self._relative_name(obj["Key"]), obj["Size"]) for obj in page.get("Contents", [])
+            )
 
-        logger.trace(f"S3: Listed {len(object_keys)} objects with prefix '{full_prefix}'")
-        return object_keys
+        logger.trace(f"S3: Listed {len(object_sizes)} objects with prefix '{full_prefix}'")
+        return object_sizes
 
     def upload_content(self, *, content: str, name: str) -> bool:
         """Upload small in-memory content as an object, without staging it on disk.

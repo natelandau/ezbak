@@ -64,14 +64,14 @@ class S3Backend(StorageBackend):
         # The listing prefix only narrows the scan; `_backup_names` decides which keys
         # belong to the set.
         try:
-            found_names = self.aws_service.list_objects(prefix=backup_name_prefix(self._set_name))
+            found_objects = self.aws_service.list_objects(prefix=backup_name_prefix(self._set_name))
         except _S3_ERRORS as e:
             # The caller logs the failure with its own destination context, so logging
             # here would print the same text twice.
             msg = f"S3 index failed for bucket '{self.settings.aws_s3_bucket_name}': {e}"
             raise StorageReadError(msg) from e
 
-        found_backups = self._backup_names(found_names)
+        found_backups = self._backup_names(list(found_objects))
 
         location = self._build_storage_location(
             storage_path=self.settings.aws_s3_bucket_prefix,
@@ -81,6 +81,7 @@ class S3Backend(StorageBackend):
                     name=x,
                     tz=self.settings.tz,
                     storage_path=self.settings.aws_s3_bucket_prefix,
+                    size=found_objects[x],
                 )
                 for x in found_backups
             ],
@@ -127,6 +128,7 @@ class S3Backend(StorageBackend):
             name=backup_name,
             tz=self.settings.tz,
             storage_path=self.settings.aws_s3_bucket_prefix,
+            size=tmp_backup.stat().st_size,
         )
         logger.debug(f"Upload tmp backup to S3: {backup_name}")
         try:
@@ -306,6 +308,17 @@ class S3Backend(StorageBackend):
             path.unlink(missing_ok=True)
         except OSError as e:
             logger.warning(f"Failed to remove downloaded archive '{path}': {e}")
+
+    def archive_size(self, backup: Backup) -> int | None:  # ruff:ignore[no-self-use]
+        """Return the archive object's size from the bucket listing that found it.
+
+        Args:
+            backup (Backup): The backup to measure.
+
+        Returns:
+            int | None: The object size in bytes, or None if no listing reported it.
+        """
+        return backup.size
 
     def _read_sidecar(self, backup: Backup) -> str | None:
         """Download and return the raw sidecar object for a backup, if one exists.

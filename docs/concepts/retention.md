@@ -80,6 +80,16 @@ The two sets overlap by exactly one backup. The newest backup of today is both
 the single most recent backup overall and the daily representative of today. The
 union is 5 plus 10, minus that one shared backup: 14 in total.
 
+## Skipped runs and time-based rules
+
+With `skip_unchanged` enabled, a run writes no backup when the content did not
+change. Time-based rules therefore see only the runs in which the content
+changed. A sidecar that runs every hour with `keep_hourly=24` keeps the newest
+backup from each of the last 24 hours that has one. When the data changes
+rarely, those 24 hours can reach back many days. A restore of the newest backup
+at or before a point in time still returns the correct content, because a
+skipped run had the same content as the backup before it.
+
 ## Defaults
 
 Leave every rule unset, and ezbak keeps everything. ezbak deletes a backup only
