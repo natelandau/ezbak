@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gzip
 import hashlib
 import os
 import posixpath
@@ -99,6 +100,9 @@ SKIPPED_RESERVED_MEMBER_WARNING = "Skip restore of archive member with a name re
 # tarfile stops reading at the end-of-archive marker, which leaves only the compressed
 # record padding and the 8-byte gzip trailer unread in an archive ezbak wrote.
 _MAX_TRAILING_ARCHIVE_BYTES = 1024 * 1024
+
+# gzip raises EOFError, which is neither a TarError nor an OSError, for a truncated stream
+_ARCHIVE_READ_ERRORS = (tarfile.TarError, OSError, EOFError)
 
 # The first release on each Python line with the fixes for CVE-2025-4517, CVE-2025-4330,
 # and CVE-2025-4138, which bypass the "data" extraction filter that restores rely on.
@@ -417,7 +421,7 @@ def _extract_archive(
         return
 
     hasher = hashlib.sha256()
-    extract_error: tarfile.TarError | OSError | None = None
+    extract_error: Exception | None = None
     with open_regular_file(tarfile_path) as raw:
         reader = HashingReader(fileobj=raw, hasher=hasher)
         try:
@@ -425,7 +429,7 @@ def _extract_archive(
             # the non-seekable HashingReader sees every compressed byte exactly once.
             with _FsyncTarFile.open(fileobj=cast("IO[bytes]", reader), mode="r:gz") as archive:
                 _extract_all(archive=archive, staging=staging)
-        except (tarfile.TarError, OSError) as e:
+        except _ARCHIVE_READ_ERRORS as e:
             extract_error = e
         # Drain whatever tarfile left unread so the digest spans the whole file:
         # the gzip trailer on success, or everything past a corrupt header on failure.
@@ -1175,18 +1179,41 @@ class EZBak:
         with destination.open("wb") as raw:
             # Tee the compressed bytes through the hash as tarfile writes them.
             stream = HashingWriter(fileobj=raw, hasher=hasher) if hasher is not None else raw
-            with tarfile.open(
-                fileobj=cast("IO[bytes]", stream),
-                mode="w:gz",
-                compresslevel=self.settings.compression_level,
-            ) as tar:
+            # Identical sources must give identical bytes so skip_unchanged can compare
+            # checksums, so the gzip header carries no write time and no staging filename.
+            with (
+                gzip.GzipFile(
+                    filename="",
+                    mode="wb",
+                    compresslevel=self.settings.compression_level,
+                    fileobj=cast("IO[bytes]", stream),
+                    mtime=0,
+                ) as compressed,
+                tarfile.open(fileobj=compressed, mode="w") as tar,
+            ):
                 for source in sources:
                     self._archive_source(tar, source, excluded_paths=excluded_paths)
                 for snapshot in snapshots:
-                    logger.trace("Add sqlite snapshot to tar: {}", snapshot.arcname)
-                    tar.add(snapshot.snapshot, arcname=snapshot.arcname, recursive=False)
+                    self._add_snapshot(tar=tar, snapshot=snapshot)
 
         return hasher.hexdigest() if hasher is not None else None
+
+    @staticmethod
+    def _add_snapshot(*, tar: tarfile.TarFile, snapshot: SqliteSnapshot) -> None:
+        """Add a SQLite snapshot to the archive under its live database's mtime.
+
+        The snapshot file is new on every run, so its own mtime would make the archive
+        differ even when the database did not.
+
+        Args:
+            tar (tarfile.TarFile): The open archive to add to.
+            snapshot (SqliteSnapshot): The snapshot and the archive name it belongs at.
+        """
+        logger.trace("Add sqlite snapshot to tar: {}", snapshot.arcname)
+        with open_regular_file(snapshot.snapshot) as snapshot_file:
+            tarinfo = tar.gettarinfo(arcname=snapshot.arcname, fileobj=snapshot_file)
+            tarinfo.mtime = snapshot.source.stat().st_mtime
+            tar.addfile(tarinfo=tarinfo, fileobj=snapshot_file)
 
     def _archive_name_filter(
         self, source: Path, *, strip: bool, excluded_paths: frozenset[Path]
@@ -1388,7 +1415,7 @@ class EZBak:
                         expected_checksum=expected_checksum,
                         backup_name=backup.name,
                     )
-                except (tarfile.TarError, OSError) as e:
+                except _ARCHIVE_READ_ERRORS as e:
                     _fail_restore(f"Failed to extract backup archive: {tarfile_path}: {e}", e)
 
                 # chown the staging tree, not the destination: in overlay mode only the
@@ -1489,7 +1516,8 @@ class EZBak:
         Generate new backup files by compressing all source files and directories into tar.gz archives, then copy these archives to each configured storage location. Use this to perform the core backup operation that preserves your data with configurable compression and redundancy across multiple storage locations.
 
         Returns:
-            list[Backup]: A list of Backup objects which were created.
+            list[Backup]: The backups written. Empty when skip_unchanged found identical
+                content already in every storage location.
 
         Raises:
             BackupFailedError: If the backup archive could not be created or any configured storage location could not be written.
@@ -1567,42 +1595,144 @@ class EZBak:
             tuple[list[Backup], list[str]]: The backups successfully written, and the
                 logging names of storage locations that failed to write.
         """
-        created_backups: list[Backup] = []
-        write_failures: list[str] = []
         indexed_locations = self.storage_locations
+        # None when this run cannot skip, so no location is compared. A run that deletes
+        # the sources afterwards never skips: the deletion must follow an archive this run
+        # wrote, not an older one that only matches in size and checksum.
+        can_skip = (
+            self.settings.skip_unchanged
+            and not self.settings.delete_source_after_backup
+            and checksum is not None
+        )
+        staged_size = tmp_backup.stat().st_size if can_skip else None
+        to_write: list[tuple[StorageBackend, StorageLocation]] = []
+        skipped: list[tuple[StorageBackend, StorageLocation]] = []
 
         for backend in self.backends:
             # Fall back to the configured destinations when the index pass produced
             # none for this backend, so a bucket that could not be listed still
             # receives the archive: listing and writing are separate requests, one can
             # fail while the other succeeds, and an S3-only final backup gets no retry.
-            index_failed = self._backend_label(backend) in self._index_failures
             locations = [
                 x for x in indexed_locations if x.storage_type is backend.storage_type
             ] or backend.write_locations()
             for storage_location in locations:
-                try:
-                    created_backups.append(
-                        backend.write(
-                            tmp_backup=tmp_backup,
-                            storage_location=storage_location,
-                            checksum=checksum,
-                        )
+                is_identical = (
+                    staged_size is not None
+                    and checksum is not None
+                    and self._holds_identical_backup(
+                        backend=backend,
+                        storage_location=storage_location,
+                        checksum=checksum,
+                        staged_size=staged_size,
                     )
-                except StorageWriteError:
-                    # The backend already logged the failure with its destination context;
-                    # just record it so create_backup fails loudly after the loop. A
-                    # destination whose index already failed is recorded under that label,
-                    # so naming it again here would report one failure as two.
-                    # Local writes name the specific directory, since one of several can fail.
-                    if not index_failed:
-                        write_failures.append(
-                            self._backend_label(backend)
-                            if backend.storage_type is StorageType.AWS
-                            else str(storage_location.logging_name)
-                        )
+                )
+                (skipped if is_identical else to_write).append((backend, storage_location))
 
+        created_backups, failed_targets = self._write_to_locations(
+            to_write, tmp_backup=tmp_backup, checksum=checksum
+        )
+        # A skipped location's newest backup can be older than the newest backup in a
+        # location this run did not update, whether its write failed or its backend could
+        # not be built, and a restore picks the newest across all locations. Writing the
+        # skipped locations keeps the live content newest.
+        if skipped and (failed_targets or self._failed_storage_locations):
+            logger.info(
+                "A storage location was not written, so write to the unchanged locations too"
+            )
+            more_backups, more_failed_targets = self._write_to_locations(
+                skipped, tmp_backup=tmp_backup, checksum=checksum
+            )
+            created_backups.extend(more_backups)
+            failed_targets.extend(more_failed_targets)
+
+        # The backend already logged each failure with its destination context. A
+        # destination whose index already failed is recorded under that label, so naming
+        # it again here would report one failure as two. Local writes name the specific
+        # directory, since one of several can fail.
+        write_failures = [
+            self._backend_label(backend)
+            if backend.storage_type is StorageType.AWS
+            else str(storage_location.logging_name)
+            for backend, storage_location in failed_targets
+            if self._backend_label(backend) not in self._index_failures
+        ]
         return created_backups, write_failures
+
+    @staticmethod
+    def _write_to_locations(
+        targets: list[tuple[StorageBackend, StorageLocation]],
+        *,
+        tmp_backup: Path,
+        checksum: str | None,
+    ) -> tuple[list[Backup], list[tuple[StorageBackend, StorageLocation]]]:
+        """Write the staged archive to each storage location, collecting each failure.
+
+        Args:
+            targets (list[tuple[StorageBackend, StorageLocation]]): Each storage location
+                with the backend that writes it.
+            tmp_backup (Path): The staged tar.gz archive to distribute.
+            checksum (str | None): Hex SHA-256 of `tmp_backup` for the sidecar, or None.
+
+        Returns:
+            tuple[list[Backup], list[tuple[StorageBackend, StorageLocation]]]: The backups
+                written, and the targets whose write failed.
+        """
+        created_backups: list[Backup] = []
+        failed_targets: list[tuple[StorageBackend, StorageLocation]] = []
+        for backend, storage_location in targets:
+            try:
+                created_backups.append(
+                    backend.write(
+                        tmp_backup=tmp_backup,
+                        storage_location=storage_location,
+                        checksum=checksum,
+                    )
+                )
+            except StorageWriteError:
+                failed_targets.append((backend, storage_location))
+
+        return created_backups, failed_targets
+
+    @staticmethod
+    def _holds_identical_backup(
+        *,
+        backend: StorageBackend,
+        storage_location: StorageLocation,
+        checksum: str,
+        staged_size: int,
+    ) -> bool:
+        """Report whether skip_unchanged lets this run skip writing to a storage location.
+
+        Only the location's own newest backup counts, so a location that missed an earlier
+        write still catches up. A newest backup without a readable checksum never matches.
+        The stored archive's size must match too, because the checksum file alone does not
+        prove that the archive beside it is intact.
+
+        Args:
+            backend (StorageBackend): The backend that owns the storage location.
+            storage_location (StorageLocation): The storage location about to be written.
+            checksum (str): The staged archive's hex SHA-256.
+            staged_size (int): The staged archive's size in bytes.
+
+        Returns:
+            bool: True when the newest backup there has the same checksum and size.
+        """
+        if not storage_location.backups:
+            return False
+        # Backups are sorted oldest to newest when the location is indexed
+        newest = storage_location.backups[-1]
+        # Size first: it is cheaper than fetching the checksum file, and it catches a
+        # truncated archive whose checksum file still matches
+        if backend.archive_size(newest) != staged_size:
+            return False
+        if backend.get_checksum(newest) != checksum:
+            return False
+        logger.info(
+            f"Skip writing to {storage_location.logging_name}: newest backup "
+            f"'{newest.name}' already holds this content"
+        )
+        return True
 
     def get_latest_backup(self) -> Backup | None:
         """Get the latest backup from the storage locations.

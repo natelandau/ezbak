@@ -29,6 +29,7 @@ from ezbak.storage.aws import AWSService
 from tests.helpers import (
     SEEDED_MARKER,
     access_denied,
+    backup_at,
     bucket_keys,
     relative_tree,
     s3_backend,
@@ -498,3 +499,63 @@ def test_s3_restore_proceeds_when_sidecar_read_fails(
     # When restoring, then the restore proceeds without verification
     assert app.restore_backup(restore_dir) is RestoreOutcome.RESTORED
     assert relative_tree(restore_dir / "src") == relative_tree(filesystem[0])
+
+
+def test_skip_unchanged_writes_to_s3_when_listing_failed(
+    make_s3_app: Callable[..., EZBak], s3_bucket: str, break_s3_listing
+) -> None:
+    """Verify an unlistable bucket still receives the archive, since no newest backup is known."""
+    # Given: An S3 app with skip_unchanged that has backed up once
+    app = make_s3_app(skip_unchanged=True)
+    backup_at(app, hour=1)
+
+    # When: The bucket listing fails and the app backs up unchanged sources again
+    break_s3_listing()
+    with pytest.raises(BackupFailedError) as exc_info:
+        backup_at(app, hour=2)
+
+    # Then: The run reports the listing failure, but the archive was still written
+    assert len(exc_info.value.created_backups) == 1
+    assert len([key for key in bucket_keys(s3_bucket) if key.endswith(".tgz")]) == 2
+
+
+def test_skip_unchanged_writes_to_s3_when_stored_archive_is_truncated(
+    make_s3_app: Callable[..., EZBak], s3_bucket: str
+) -> None:
+    """Verify a truncated archive beside a matching checksum file does not count as identical."""
+    # Given: an S3 backup whose archive object was truncated but whose checksum file remains
+    app = make_s3_app(skip_unchanged=True)
+    (backup,) = backup_at(app, hour=1)
+    boto3.client("s3", region_name="us-east-1").put_object(
+        Bucket=s3_bucket, Key=backup.name, Body=b"truncated"
+    )
+
+    # When: backing up unchanged sources again
+    created = backup_at(app, hour=2)
+
+    # Then: a new archive is written
+    assert len(created) == 1
+
+
+def test_skip_unchanged_writes_skipped_locations_when_unlistable_bucket_write_fails(
+    make_s3_app: Callable[..., EZBak],
+    filesystem: tuple[Path, Path, Path],
+    break_s3_listing,
+    mocker: MockerFixture,
+) -> None:
+    """Verify an unlistable bucket that also fails to write sends the archive to skipped locations."""
+    # Given: unchanged content already backed up to a local storage location and the bucket
+    local_storage = filesystem[1]
+    app = make_s3_app(skip_unchanged=True, storage_paths=[local_storage])
+    backup_at(app, hour=1)
+
+    # When: the bucket can be neither listed nor written, and the app backs up again
+    break_s3_listing()
+    mocker.patch.object(
+        AWSService, "upload_object", autospec=True, side_effect=access_denied("PutObject")
+    )
+    with pytest.raises(BackupFailedError):
+        backup_at(app, hour=2)
+
+    # Then: the local storage location receives the archive instead of being skipped
+    assert list(local_storage.glob("*T02*.tgz"))

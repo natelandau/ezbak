@@ -28,7 +28,12 @@ from ezbak.core import (
     SKIPPED_RESERVED_MEMBER_WARNING,
     EZBak,
 )
-from ezbak.exceptions import ConfigurationError, RestoreFailedError
+from ezbak.exceptions import (
+    BackupFailedError,
+    ConfigurationError,
+    RestoreFailedError,
+    StorageWriteError,
+)
 from ezbak.sources import (
     SKIPPED_SPECIAL_FILE_WARNING,
     SOURCE_PATH_SYMLINK_REFUSED,
@@ -38,10 +43,13 @@ from ezbak.storage.local import LocalBackend
 from tests.helpers import (
     LEGACY_BACKUP_NAMES,
     SEEDED_MARKER,
+    backup_at,
+    make_db,
     relative_tree,
     seed_backups,
     skip_as_root,
     write_sidecar,
+    write_uncheckpointed,
 )
 
 UTC = ZoneInfo("UTC")
@@ -1406,6 +1414,25 @@ def test_restore_rejects_digest_mismatch(filesystem, backed_up, restore_dir, tam
     assert not any(restore_dir.iterdir())
 
 
+@pytest.mark.parametrize("use_checksums", [True, False], ids=["checksum", "no-checksum"])
+def test_restore_rejects_truncated_archive(filesystem, restore_dir, use_checksums) -> None:
+    """Verify a truncated archive fails the restore with RestoreFailedError, not a crash."""
+    # Given: a backup whose archive lost its second half
+    src_dir, dest1, _ = filesystem
+    (src_dir / "foo.txt").write_bytes(os.urandom(64 * 1024))
+    app = ezbak(
+        name="test", source_paths=[src_dir], storage_paths=[dest1], use_checksums=use_checksums
+    )
+    app.create_backup()
+    archive = next(dest1.glob("*.tgz"))
+    archive.write_bytes(archive.read_bytes()[: archive.stat().st_size // 2])
+
+    # When/Then: the restore fails cleanly and leaves the restore path untouched
+    with pytest.raises(RestoreFailedError):
+        app.restore_backup(restore_path=restore_dir)
+    assert not any(restore_dir.iterdir())
+
+
 def test_restore_skips_verification_when_checksums_disabled(
     filesystem, backed_up, restore_dir
 ) -> None:
@@ -1463,3 +1490,159 @@ def test_local_prune_deletes_sidecar(filesystem, backed_up) -> None:
 
     assert len(list(dest1.glob("*.tgz"))) == 1
     assert len(list(dest1.glob("*.sha256"))) == 1
+
+
+def _change_file_keeping_mtime(path: Path) -> None:
+    """Rewrite a file's bytes and restore its size and mtime, so only the content differs."""
+    before = path.stat()
+    original = path.read_bytes()
+    assert original, "the file must hold content to change in place"
+    path.write_bytes(original[:-1] + bytes([original[-1] ^ 1]))
+    os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+
+
+@pytest.mark.parametrize("with_sqlite", [False, True], ids=["files", "sqlite"])
+def test_skip_unchanged_writes_nothing_when_content_matches(filesystem, with_sqlite) -> None:
+    """Verify skip_unchanged writes no archive when the newest backup holds the same content."""
+    # Given: An app with skip_unchanged that has backed up once, optionally of a database
+    src_dir, dest1, _ = filesystem
+    db = src_dir / "app.db"
+    if with_sqlite:
+        make_db(db)
+    app = ezbak(
+        name="test",
+        source_paths=[src_dir],
+        storage_paths=[dest1],
+        sqlite_paths=[db] if with_sqlite else [],
+        skip_unchanged=True,
+    )
+    backup_at(app, hour=1)
+
+    # When: Backing up again with nothing changed
+    created = backup_at(app, hour=2)
+
+    # Then: Nothing is written and no staged archive is left behind
+    assert created == []
+    assert len(app.list_backups()) == 1
+    assert list(app.tmp_dir.iterdir()) == []
+
+
+@pytest.mark.parametrize("change", ["file-content", "sqlite-wal"])
+def test_skip_unchanged_writes_when_content_changes(filesystem, change) -> None:
+    """Verify skip_unchanged writes a backup after a content change that keeps size and mtime."""
+    # Given: An app with skip_unchanged that has backed up a file and a database once
+    src_dir, dest1, _ = filesystem
+    foo = src_dir / "foo.txt"
+    foo.write_text("original", encoding="utf-8")
+    db = src_dir / "app.db"
+    make_db(db)
+    app = ezbak(
+        name="test",
+        source_paths=[src_dir],
+        storage_paths=[dest1],
+        sqlite_paths=[db],
+        skip_unchanged=True,
+    )
+    backup_at(app, hour=1)
+
+    # When: The file or the database changes and the app backs up again
+    if change == "file-content":
+        _change_file_keeping_mtime(foo)
+    else:
+        write_uncheckpointed(db, "new value")
+    created = backup_at(app, hour=2)
+
+    # Then: A new backup is written
+    assert len(created) == 1
+    assert len(app.list_backups()) == 2
+
+
+@pytest.mark.parametrize("damage", ["missing-archive", "missing-sidecar", "truncated-archive"])
+def test_skip_unchanged_decides_per_storage_location(filesystem, damage) -> None:
+    """Verify a location without a matching newest backup is written while the other skips."""
+    # Given: Two storage locations that both hold the first backup
+    src_dir, dest1, dest2 = filesystem
+    app = ezbak(
+        name="test", source_paths=[src_dir], storage_paths=[dest1, dest2], skip_unchanged=True
+    )
+    backup_at(app, hour=1)
+
+    # And: The second location lost its archive or its checksum file, or holds a
+    # truncated archive beside a checksum file that still matches the new archive
+    archive = next(dest2.glob("*.tgz"))
+    if damage == "missing-archive":
+        for path in dest2.iterdir():
+            path.unlink()
+    elif damage == "missing-sidecar":
+        next(dest2.glob("*.sha256")).unlink()
+    else:
+        archive.write_bytes(archive.read_bytes()[:20])
+
+    # When: Backing up again with nothing changed
+    created = backup_at(app, hour=2)
+
+    # Then: Only the second location receives a new backup
+    assert [backup.path.parent for backup in created if backup.path] == [dest2]
+    assert len(list(dest1.glob("*.tgz"))) == 1
+
+
+def test_skip_unchanged_writes_before_deleting_source(filesystem) -> None:
+    """Verify delete_source_after_backup always writes a fresh archive before deleting the source."""
+    # Given: A first backup of the source
+    src_dir, dest1, _ = filesystem
+    backup_at(ezbak(name="test", source_paths=[src_dir], storage_paths=[dest1]), hour=1)
+    app = ezbak(
+        name="test",
+        source_paths=[src_dir],
+        storage_paths=[dest1],
+        skip_unchanged=True,
+        delete_source_after_backup=True,
+    )
+
+    # When: Backing up unchanged sources with delete_source_after_backup
+    created = backup_at(app, hour=2)
+
+    # Then: A fresh archive is written, and the source is emptied
+    assert len(created) == 1
+    assert list(src_dir.iterdir()) == []
+
+
+def test_skip_unchanged_writes_skipped_locations_when_another_write_fails(
+    filesystem, mocker
+) -> None:
+    """Verify a failed write sends the archive to skipped locations, so the newest backup stays current."""
+    # Given: content A in both locations, then content B in the first location only
+    src_dir, dest1, dest2 = filesystem
+    foo = src_dir / "foo.txt"
+    foo.write_text("original", encoding="utf-8")
+    app = ezbak(
+        name="test", source_paths=[src_dir], storage_paths=[dest1, dest2], skip_unchanged=True
+    )
+    backup_at(app, hour=1)
+    first_mtime = foo.stat().st_mtime_ns
+    _change_file_keeping_mtime(foo)
+    backup_at(app, hour=2)
+    for path in dest2.iterdir():
+        if "T02" in path.name:
+            path.unlink()
+
+    # And: the content reverts to A, and writing to the first location fails
+    foo.write_text("original", encoding="utf-8")
+    os.utime(foo, ns=(first_mtime, first_mtime))
+    real_write = LocalBackend.write
+
+    def _fail_dest1(self, *, tmp_backup, storage_location, checksum):
+        if storage_location.storage_path == dest1:
+            raise StorageWriteError(dest1)
+        return real_write(
+            self, tmp_backup=tmp_backup, storage_location=storage_location, checksum=checksum
+        )
+
+    mocker.patch.object(LocalBackend, "write", autospec=True, side_effect=_fail_dest1)
+
+    # When: backing up again
+    with pytest.raises(BackupFailedError):
+        backup_at(app, hour=3)
+
+    # Then: the second location receives A, so the newest backup overall holds the live content
+    assert [path.name for path in dest2.glob("*T03*.tgz")]

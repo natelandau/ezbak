@@ -387,6 +387,11 @@ def test_s3_only_cli_parses_without_storage(monkeypatch, tmp_path):
             id="create-no-use-checksums",
         ),
         pytest.param(
+            ["create", "--source", "{data}", "--skip-unchanged"],
+            {"skip_unchanged": True},
+            id="create-skip-unchanged",
+        ),
+        pytest.param(
             ["restore", "--restore-path", "{data}", "--no-use-checksums"],
             {"use_checksums": False},
             id="restore-no-use-checksums",
@@ -488,6 +493,28 @@ def test_build_config_maps_flags(tmp_path, argv: list[str], expected: dict[str, 
     assert {field: getattr(config, field) for field in expected} == {
         field: _fill(value) for field, value in expected.items()
     }
+
+
+def test_restore_without_checksums_ignores_skip_unchanged_env(tmp_path, monkeypatch):
+    """Verify EZBAK_SKIP_UNCHANGED does not block a restore that turns checksums off."""
+    # Given: skip_unchanged set in the environment, as a backup container would have it
+    monkeypatch.setenv("EZBAK_SKIP_UNCHANGED", "true")
+    cli = parse(
+        EZBakCLI,
+        argv=[
+            "--name",
+            "test",
+            "--storage",
+            str(tmp_path),
+            "restore",
+            "--restore-path",
+            str(tmp_path),
+            "--no-use-checksums",
+        ],
+    )
+
+    # When/Then: the restore config builds with checksums off
+    assert build_config(cli).use_checksums is False
 
 
 def test_cli_invalid_config_exits_cleanly(capsys):

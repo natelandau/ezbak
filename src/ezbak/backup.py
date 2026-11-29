@@ -28,9 +28,12 @@ class Backup:
         path: Path | None = None,
         storage_path: Path | str | None = None,
         tz: str | None = None,
+        size: int | None = None,
     ) -> None:
         self.name = name
         self.tz = tz
+        # Archive size in bytes when the listing that found it reports one, as S3 does
+        self.size = size
 
         self.storage_type = storage_type
         self.storage_path = storage_path

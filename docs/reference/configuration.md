@@ -99,6 +99,7 @@ encryption](../guides/s3.md#require-server-side-encryption).
 | `include_regex` | `EZBAK_INCLUDE_REGEX` | `create -i`, `--include-regex` | `None` |
 | `exclude_regex` | `EZBAK_EXCLUDE_REGEX` | `create -e`, `--exclude-regex` | `None` |
 | `use_checksums` | `EZBAK_USE_CHECKSUMS` | `create`/`restore` `--use-checksums/--no-use-checksums` | `True` |
+| `skip_unchanged` | `EZBAK_SKIP_UNCHANGED` | `create --skip-unchanged/--no-skip-unchanged` | `False` |
 
 `compression_level` is the gzip level, from 1 to 9. `strip_source_paths` flattens
 a directory source, so `/source/foo.txt` archives as `foo.txt` instead of
@@ -116,6 +117,29 @@ checksum file on restore. The checksum file uses the same text format as
 and ezbak writes no new checksum files and skips verification on restore. It then
 ignores any checksum file already in storage. See
 [Archive integrity checksums](../concepts/checksums.md).
+
+`skip_unchanged` stops a backup run from writing an archive that a storage
+location already holds. ezbak compares the size and the checksum of the new
+archive with the newest backup in each storage location. If both match, ezbak
+writes nothing to that location. ezbak decides for each location separately. If
+one location missed an earlier backup, ezbak writes the archive there and skips
+the others. If any storage location cannot be written, listed, or reached, ezbak
+also writes to the locations it skipped, so the newest backup always holds the
+live content. The option requires `use_checksums`.
+
+A skipped location counts as a successful write, so the container pings the
+healthcheck as successful and prunes as usual. With `delete_source_after_backup`
+enabled, ezbak never skips. Every run writes a new archive to each storage
+location before it deletes the sources.
+
+Unchanged sources give byte-identical archives, so ezbak never skips a backup
+whose content changed. A change to only the modification time of a file or
+directory also gives a new backup. For example, a file that is created and
+deleted between two runs changes the directory, so the next run writes a backup.
+Archives from earlier ezbak releases never match, so the first run after an
+upgrade writes one backup. With this option, time-based keep rules see only the
+runs that wrote a backup. See
+[Retention policies](../concepts/retention.md#skipped-runs-and-time-based-rules).
 
 !!! warning "delete_source_after_backup deletes your source data"
 

@@ -82,6 +82,11 @@ to 60 seconds. Many containers that wake at the same cron minute therefore do no
 all reach storage at once. To widen or disable that spread, set
 `EZBAK_CRON_JITTER` (seconds).
 
+If the source data changes less often than the schedule runs, set
+`EZBAK_SKIP_UNCHANGED=true`. A run then writes no archive to a storage location
+that already holds the same content. See
+[Backup behavior](../reference/configuration.md#backup-behavior).
+
 A loaded host, or a paused container, can delay a run. The run still happens if
 it starts within five minutes of its scheduled moment. After that, ezbak skips
 the run and logs `Skipped backup: missed by more than the grace period`. A

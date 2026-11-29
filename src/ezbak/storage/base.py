@@ -172,6 +172,14 @@ class StorageBackend(ABC):
         """Delete several backups and return the ones confirmed removed from storage."""
 
     @abstractmethod
+    def archive_size(self, backup: Backup) -> int | None:
+        """Return the stored archive's size in bytes, or None if it cannot be read.
+
+        Never raise: an unreadable size must make the caller treat the archive as
+        unknown, never as a match.
+        """
+
+    @abstractmethod
     def prepare_for_restore(self, backup: Backup) -> Path | None:
         """Return a local path to the backup archive, or None if it cannot be retrieved."""
 

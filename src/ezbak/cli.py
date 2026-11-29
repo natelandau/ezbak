@@ -223,6 +223,16 @@ class CreateCommand:
         ),
     ] = True
 
+    skip_unchanged: Annotated[
+        bool,
+        cappa.Arg(
+            long="--skip-unchanged/--no-skip-unchanged",
+            help="Write no backup to a storage location whose newest backup has the same content.",
+            group=(3, "Optional"),
+            show_default=True,
+        ),
+    ] = False
+
 
 @command(name="restore", invoke="ezbak.cli_commands.restore.main")
 class RestoreCommand:
@@ -455,6 +465,7 @@ def build_config(cli: EZBakCLI) -> BackupConfig:
             "exclude_regex": cmd.exclude_regex,
             "compression_level": cmd.compression_level,
             "use_checksums": cmd.use_checksums,
+            "skip_unchanged": cmd.skip_unchanged,
             "sqlite_paths": cmd.sqlite_paths,
         }
     elif isinstance(cmd, RestoreCommand):
@@ -467,6 +478,9 @@ def build_config(cli: EZBakCLI) -> BackupConfig:
             "chown_uid": cmd.uid,
             "chown_gid": cmd.gid,
             "use_checksums": cmd.use_checksums,
+            # A restore never skips anything, so an EZBAK_SKIP_UNCHANGED meant for the
+            # backup tasks must not make --no-use-checksums fail validation
+            "skip_unchanged": False,
         }
     elif isinstance(cmd, PruneCommand):
         extra = {

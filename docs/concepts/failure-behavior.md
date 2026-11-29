@@ -158,6 +158,10 @@ with `RestoreFailedError` and leaves the target untouched. A corrupt archive
 never replaces your data. A missing or unreadable checksum file logs a warning,
 and the restore runs without verification.
 
+An archive that is truncated or cannot be read also stops the restore with
+`RestoreFailedError` and leaves the target untouched, with or without
+`use_checksums`.
+
 ezbak also refuses an archive that holds a sparse file. With checksum
 verification, it also refuses an archive with more than 1 MiB of data after its
 end. ezbak never writes either one, so either one means that the archive was

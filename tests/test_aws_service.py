@@ -296,7 +296,7 @@ def test_upload_object_round_trips_via_get(s3_bucket: str, tmp_path: Path) -> No
     svc.upload_object(file=src, name="a.txt")
 
     # Then: the object is listed in the bucket and the bytes round-trip
-    assert svc.list_objects() == ["a.txt"]
+    assert list(svc.list_objects()) == ["a.txt"]
 
     dest = tmp_path / "out.txt"
     svc.get_object(key="a.txt", destination=dest)
@@ -317,7 +317,7 @@ def test_delete_object(s3_bucket: str, tmp_path: Path) -> None:
     # When: deleting the object
     # Then: deletion succeeds and the object no longer exists
     assert svc.delete_object(key="a.txt") is True
-    assert svc.list_objects() == []
+    assert svc.list_objects() == {}
 
 
 def test_delete_objects_batch(s3_bucket: str, tmp_path: Path) -> None:
@@ -334,7 +334,7 @@ def test_delete_objects_batch(s3_bucket: str, tmp_path: Path) -> None:
 
     # Then: both keys are reported deleted and the bucket is empty
     assert sorted(deleted) == ["a.txt", "b.txt"]
-    assert svc.list_objects() == []
+    assert svc.list_objects() == {}
 
 
 def test_delete_objects_empty_returns_empty(s3_bucket: str) -> None:
@@ -376,7 +376,7 @@ def test_aws_service_uses_ambient_credential_chain(s3_bucket: str) -> None:
     svc = AWSService(bucket_name=s3_bucket, list_prefix="test-")
 
     # Then: the bucket was reachable and the client is usable
-    assert svc.list_objects() == []
+    assert svc.list_objects() == {}
 
 
 @pytest.mark.parametrize(

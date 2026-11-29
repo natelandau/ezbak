@@ -220,6 +220,9 @@ class BackupConfig(BaseModel):
     # next to each new backup and verifies an archive against its sidecar on restore.
     # When False, ezbak neither writes nor verifies checksums.
     use_checksums: bool = True
+    # Write no archive to a storage location whose newest backup has the same checksum.
+    # Archives are deterministic, so equal checksums mean equal content.
+    skip_unchanged: bool = False
 
     # A keep rule is a non-negative count; 0 keeps nothing, None disables the rule.
     # ge=0 rejects a negative value (e.g. a mistyped EZBAK_KEEP_* env var) at
@@ -323,6 +326,13 @@ class BackupConfig(BaseModel):
             msg = (
                 f"aws_s3_sse_kms_key_id is set but aws_s3_sse is {self.aws_s3_sse!r}; "
                 "a KMS key ID requires aws_s3_sse='aws:kms'"
+            )
+            raise ValueError(msg)
+
+        if self.skip_unchanged and not self.use_checksums:
+            msg = (
+                "skip_unchanged requires use_checksums: unchanged content is detected by "
+                "comparing checksums, and use_checksums is False"
             )
             raise ValueError(msg)
 

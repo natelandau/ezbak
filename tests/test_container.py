@@ -575,14 +575,21 @@ def test_run_scheduled_pings_the_outcome(make_app, mocker, run_error, failed):
     [
         (Action.BACKUP, {}, False),
         (Action.BACKUP, {"pre_backup_hook": "exit 1"}, True),
+        (Action.BACKUP, {"skip_unchanged": "true"}, False),
         (Action.RESTORE, {"archive": "valid"}, False),
         (Action.RESTORE, {"archive": "corrupt"}, True),
     ],
-    ids=["backup-success", "backup-failure", "restore-success", "restore-failure"],
+    ids=[
+        "backup-success",
+        "backup-failure",
+        "backup-skipped-unchanged",
+        "restore-success",
+        "restore-failure",
+    ],
 )
 @pytest.mark.usefixtures("mock_run")
 def test_entrypoint_one_shot_pings_the_outcome(
-    container_env, restore_env, mocker, action, setup, failed
+    container_env, restore_env, make_app, mocker, action, setup, failed
 ):
     """Verify a one-shot run pings its outcome so post-stop and pre-start tasks are observable."""
     # Given a one-shot container with a healthcheck URL
@@ -590,6 +597,9 @@ def test_entrypoint_one_shot_pings_the_outcome(
         restore_env(**setup, healthcheck_url=HEALTHCHECK_URL)
     else:
         container_env(**setup, healthcheck_url=HEALTHCHECK_URL)
+        if setup.get("skip_unchanged"):
+            # An earlier backup of the same content, so this run writes nothing
+            make_app()[0].create_backup()
     mock_ping = mocker.patch("ezbak.container._ping_healthcheck", autospec=True)
 
     # When running the entrypoint

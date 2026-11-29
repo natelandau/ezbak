@@ -266,3 +266,11 @@ def test_invalid_s3_server_side_encryption_rejected(overrides):
     """Verify an unknown algorithm or a KMS key without aws:kms fails config validation."""
     with pytest.raises(ValidationError, match="aws_s3_sse"):
         BackupConfig(name="test", aws_s3_bucket_name="my-bucket", **overrides)
+
+
+def test_skip_unchanged_requires_checksums():
+    """Verify skip_unchanged without checksums fails config validation."""
+    with pytest.raises(ValidationError, match="skip_unchanged requires use_checksums"):
+        BackupConfig(
+            name="test", storage_paths=["/tmp/x"], skip_unchanged=True, use_checksums=False
+        )

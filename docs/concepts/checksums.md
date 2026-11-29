@@ -101,6 +101,9 @@ everything that operates on backups:
 - The `list` command prints only archives, never their checksum files.
 - A delete or a prune of a backup also deletes its checksum file, in the same
   step, on local storage and in S3.
+- With `skip_unchanged` enabled, ezbak compares the size and checksum of a new
+  archive with the newest backup in each storage location. A match means that
+  the location already holds this content, so ezbak writes nothing there.
 
 Backups created before checksums existed have no checksum file. They restore
 normally, with a warning that the run cannot verify them.
