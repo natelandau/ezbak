@@ -5,6 +5,7 @@ Single source of truth for every ezbak option. Library callers construct this di
 
 from __future__ import annotations
 
+import re
 from enum import Enum
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Literal, Self, TypeVar, cast
@@ -12,6 +13,9 @@ from typing import TYPE_CHECKING, Annotated, Literal, Self, TypeVar, cast
 from pydantic import BaseModel, BeforeValidator, Field, PrivateAttr, model_validator
 
 from ezbak.constants import (
+    BACKUP_FILE_MODES,
+    BACKUP_FILE_MODES_TEXT,
+    DEFAULT_BACKUP_FILE_MODE,
     DEFAULT_COMPRESSION_LEVEL,
     BackupType,
     LogLevel,
@@ -85,6 +89,39 @@ def blank_to_none(value: object) -> object:
     if isinstance(value, str) and not value.strip():
         return None
     return value
+
+
+def coerce_backup_file_mode(value: object) -> int:
+    """Parse a backup file mode, reading a string as octal the way chmod does.
+
+    Reject any mode that grants more than read to the group or others, so a mistyped mode
+    stops the run at startup instead of exposing backups.
+
+    Args:
+        value (object): The raw setting. None or a blank string means the default.
+
+    Returns:
+        int: One of BACKUP_FILE_MODES.
+
+    Raises:
+        ValueError: If the value is not one of BACKUP_FILE_MODES.
+    """
+    value = blank_to_none(value)
+    if value is None:
+        return DEFAULT_BACKUP_FILE_MODE
+
+    mode = value
+    # int() alone also accepts signs and underscores
+    if isinstance(value, str) and re.fullmatch(pattern=r"(0o?)?[0-7]{3}", string=value.strip()):
+        mode = int(value, base=8)
+    if not isinstance(mode, int) or mode not in BACKUP_FILE_MODES:
+        msg = (
+            f"Invalid backup_file_mode {value!r}: expected an octal mode, "
+            f"one of {BACKUP_FILE_MODES_TEXT}"
+        )
+        # pydantic reports only a ValueError as a validation error
+        raise ValueError(msg)
+    return mode
 
 
 def coerce_path_list(value: list[str] | str | None) -> list[Path]:
@@ -223,6 +260,10 @@ class BackupConfig(BaseModel):
     # Write no archive to a storage location whose newest backup has the same checksum.
     # Archives are deterministic, so equal checksums mean equal content.
     skip_unchanged: bool = False
+    # Mode of new archives and checksum files in local storage, whatever the umask
+    backup_file_mode: Annotated[int, BeforeValidator(coerce_backup_file_mode)] = (
+        DEFAULT_BACKUP_FILE_MODE
+    )
 
     # A keep rule is a non-negative count; 0 keeps nothing, None disables the rule.
     # ge=0 rejects a negative value (e.g. a mistyped EZBAK_KEEP_* env var) at
@@ -275,6 +316,13 @@ class BackupConfig(BaseModel):
     aws_s3_sse_kms_key_id: Annotated[str | None, BeforeValidator(blank_to_none)] = None
 
     _cached_retention_policy: RetentionPolicyManager | None = PrivateAttr(default=None)
+
+    @property
+    def storage_directory_mode(self) -> int:
+        """Mode for a storage directory ezbak creates, so whoever can read the backups can reach them."""
+        readable = self.backup_file_mode & 0o044
+        # Shift each read bit onto the execute bit, which a directory needs for access
+        return 0o700 | readable | (readable >> 2)
 
     @property
     def retention_policy(self) -> RetentionPolicyManager:

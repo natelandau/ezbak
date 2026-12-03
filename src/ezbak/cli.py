@@ -14,7 +14,13 @@ from nclutils import pp
 from pydantic import ValidationError
 
 from ezbak.config import S3ServerSideEncryption
-from ezbak.constants import DEFAULT_COMPRESSION_LEVEL, CLILogLevel, LogLevel
+from ezbak.constants import (
+    BACKUP_FILE_MODES_TEXT,
+    DEFAULT_BACKUP_FILE_MODE,
+    DEFAULT_COMPRESSION_LEVEL,
+    CLILogLevel,
+    LogLevel,
+)
 from ezbak.env import EnvConfig
 from ezbak.logging import log_validation_errors
 
@@ -232,6 +238,15 @@ class CreateCommand:
             show_default=True,
         ),
     ] = False
+
+    backup_file_mode: Annotated[
+        str,
+        cappa.Arg(
+            long="backup-file-mode",
+            help=f"Octal mode of new local backups, one of {BACKUP_FILE_MODES_TEXT}.",
+            group=(3, "Optional"),
+        ),
+    ] = f"{DEFAULT_BACKUP_FILE_MODE:04o}"
 
 
 @command(name="restore", invoke="ezbak.cli_commands.restore.main")
@@ -466,6 +481,7 @@ def build_config(cli: EZBakCLI) -> BackupConfig:
             "compression_level": cmd.compression_level,
             "use_checksums": cmd.use_checksums,
             "skip_unchanged": cmd.skip_unchanged,
+            "backup_file_mode": cmd.backup_file_mode,
             "sqlite_paths": cmd.sqlite_paths,
         }
     elif isinstance(cmd, RestoreCommand):

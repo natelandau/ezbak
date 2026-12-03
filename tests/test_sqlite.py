@@ -674,7 +674,7 @@ def test_snapshot_worker_cannot_read_what_the_owner_cannot(tmp_path):
 
     # When the worker copies it
     # Then the copy fails on the owner's permissions
-    with pytest.raises(SqliteSnapshotError, match="unable to open database file"):
+    with pytest.raises(SqliteSnapshotError, match=r"Cannot open source .*Permission denied"):
         ezbak_sqlite._copy_live_database_as(owner, source=secret, dest=dest)
 
 

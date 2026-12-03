@@ -1,5 +1,6 @@
 """Local-filesystem storage backend for backup operations."""
 
+import errno
 import glob
 import os
 import stat
@@ -12,6 +13,7 @@ from nclutils.utils import new_uid
 
 from ezbak.backup import Backup, StorageLocation
 from ezbak.checksums import MAX_SIDECAR_BYTES, SidecarTooLargeError, decode_sidecar, sidecar_name
+from ezbak.config import BackupConfig
 from ezbak.constants import (
     BACKUP_EXTENSION,
     COPY_CHUNK_SIZE,
@@ -19,23 +21,22 @@ from ezbak.constants import (
     StorageType,
 )
 from ezbak.exceptions import ConfigurationError, StorageDeleteError, StorageWriteError
-from ezbak.filters import validate_storage_paths
 from ezbak.logging import escape_control_chars
 from ezbak.naming import backup_name_prefix
-from ezbak.no_follow import open_regular_file
+from ezbak.no_follow import NO_FOLLOW_DIRECTORY_FLAGS, open_regular_file
 from ezbak.storage.base import StorageBackend
 
 # O_EXCL refuses any existing name, a planted symlink included, and
 # O_NOFOLLOW guards the same case on filesystems with weak O_EXCL semantics.
 _CREATE_NEW_FILE_FLAGS = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
 
-# Archives hold copies of files the source may have kept private, such as secrets and
-# databases, so only the user that wrote them may read them, whatever the umask.
-_PUBLISHED_FILE_MODE = 0o600
+# A found file another process deleted, or a link loop, is not a backup. Any other error means
+# the directory cannot be read, which must never look like a directory without backups.
+_NOT_A_BACKUP_ERRNOS = frozenset({errno.ENOENT, errno.ESTALE, errno.ELOOP})
 
 
-def _publish_new_file(*, dst: Path, write: Callable[[BinaryIO], object]) -> None:
-    """Write a fresh owner-only regular file and atomically publish it as `dst`, never following a link.
+def _publish_new_file(*, dst: Path, write: Callable[[BinaryIO], object], mode: int) -> None:
+    """Write a fresh regular file and atomically publish it as `dst`, never following a link.
 
     Use this for every write into a storage directory, which other principals can write to.
     A failed or killed write never leaves a truncated file under the final name.
@@ -43,6 +44,7 @@ def _publish_new_file(*, dst: Path, write: Callable[[BinaryIO], object]) -> None
     Args:
         dst (Path): The final path to publish.
         write (Callable[[BinaryIO], object]): Writes the content into the open staging file.
+        mode (int): Permission bits of the published file, whatever the umask.
 
     Raises:
         OSError: If the write or rename fails, or if `dst` is not the staged file after the
@@ -53,7 +55,7 @@ def _publish_new_file(*, dst: Path, write: Callable[[BinaryIO], object]) -> None
     # other's staging file; the leading dot keeps it out of the `{name}-*.tgz` index glob.
     tmp_dst = dst.with_name(f".{dst.name}.{new_uid(bits=64)}.partial")
     try:
-        written = _write_staging_file(path=tmp_dst, write=write)
+        written = _write_staging_file(path=tmp_dst, write=write, mode=mode)
         tmp_dst.replace(dst)
         _require_published_file(dst=dst, written=written)
     except OSError:
@@ -61,20 +63,23 @@ def _publish_new_file(*, dst: Path, write: Callable[[BinaryIO], object]) -> None
         raise
 
 
-def _write_staging_file(*, path: Path, write: Callable[[BinaryIO], object]) -> os.stat_result:
-    """Create `path` exclusively as an owner-only file and fill it.
+def _write_staging_file(
+    *, path: Path, write: Callable[[BinaryIO], object], mode: int
+) -> os.stat_result:
+    """Create `path` exclusively with exactly `mode` and fill it.
 
     Args:
         path (Path): The staging path, which must not exist.
         write (Callable[[BinaryIO], object]): Writes the content into the open file.
+        mode (int): Permission bits to set, whatever the umask.
 
     Returns:
         os.stat_result: The fstat of the written file, to check the published name against.
     """
-    fd = os.open(path=path, flags=_CREATE_NEW_FILE_FLAGS, mode=_PUBLISHED_FILE_MODE)
+    fd = os.open(path=path, flags=_CREATE_NEW_FILE_FLAGS, mode=0o600)
     with os.fdopen(fd=fd, mode="wb") as f:
         # The umask can only clear bits from the create mode, so set the mode exactly.
-        os.fchmod(fd=f.fileno(), mode=_PUBLISHED_FILE_MODE)
+        os.fchmod(fd=f.fileno(), mode=mode)
         write(f)
         return os.fstat(f.fileno())
 
@@ -113,6 +118,7 @@ def copy_with_periodic_fsync(
     *,
     src: Path,
     dst: Path,
+    mode: int,
     fsync_interval: int = COPY_FSYNC_INTERVAL,
     chunk_size: int = COPY_CHUNK_SIZE,
 ) -> None:
@@ -132,6 +138,7 @@ def copy_with_periodic_fsync(
     Args:
         src (Path): Source file to copy.
         dst (Path): Destination path for the copy.
+        mode (int): Permission bits of the copy, whatever the umask.
         fsync_interval (int): Bytes written between forced flushes.
         chunk_size (int): Bytes read per iteration.
     """
@@ -141,6 +148,7 @@ def copy_with_periodic_fsync(
             write=lambda fdst: _write_chunks_with_fsync(
                 src=fsrc, dst=fdst, fsync_interval=fsync_interval, chunk_size=chunk_size
             ),
+            mode=mode,
         )
 
 
@@ -167,17 +175,69 @@ def _write_chunks_with_fsync(
     os.fsync(dst.fileno())
 
 
+def _create_storage_directory(*, path: Path, mode: int) -> None:
+    """Create a storage directory with `mode`, leaving one another task created alone.
+
+    Args:
+        path (Path): The directory to create, with any missing parents.
+        mode (int): Permission bits to set, whatever the umask.
+
+    Raises:
+        FileExistsError: If something other than a directory is at `path`.
+    """
+    try:
+        path.mkdir(mode=mode, parents=True)
+    except FileExistsError:
+        if path.is_dir():
+            return
+        raise
+
+    # Use one descriptor for the check and the change, so a swapped-in link is never followed
+    fd = os.open(path=path, flags=NO_FOLLOW_DIRECTORY_FLAGS)
+    try:
+        created_mode = stat.S_IMODE(os.fstat(fd).st_mode)
+        # A mode change can drop the setgid bit, so make one only when the umask cleared bits
+        if created_mode & 0o777 == mode:
+            return
+        # The path can name another directory by now; widening one that holds files exposes them
+        if os.listdir(fd):  # ruff:ignore[os-listdir]
+            logger.warning(
+                f"Storage directory '{path}' is not empty right after its creation, so its mode "
+                f"stays {created_mode:04o} (expected {mode:04o})"
+            )
+            return
+        inherited_setgid = created_mode & stat.S_ISGID
+        os.fchmod(fd=fd, mode=mode | inherited_setgid)
+        # Linux drops the bit without an error when the user is outside the directory's group
+        if inherited_setgid and not os.fstat(fd).st_mode & stat.S_ISGID:
+            logger.warning(
+                f"Storage directory '{path}' lost the setgid bit of its parent, so backups in it "
+                "do not inherit its group"
+            )
+    finally:
+        os.close(fd)
+
+
 class LocalBackend(StorageBackend):
     """Back up to and manage archives on local filesystem directories."""
 
     storage_type = StorageType.LOCAL
 
+    def __init__(self, settings: BackupConfig) -> None:
+        """Treat every configured storage directory as usable until creating one fails.
+
+        Args:
+            settings (BackupConfig): The validated backup configuration.
+        """
+        super().__init__(settings)
+        self._unusable_storage_paths: list[Path] = []
+
     @property
     def _storage_paths(self) -> list[Path]:
-        """Configured storage directories, which every local operation needs.
+        """Configured storage directories, without those that could not be created.
 
         Returns:
-            list[Path]: The configured storage directories.
+            list[Path]: The storage directories to index and write.
 
         Raises:
             ConfigurationError: If no storage paths are configured.
@@ -185,16 +245,38 @@ class LocalBackend(StorageBackend):
         if not self.settings.storage_paths:
             msg = "Local storage needs at least one storage path, got none"
             raise ConfigurationError(msg)
-        return self.settings.storage_paths
+        return [
+            path for path in self.settings.storage_paths if path not in self._unusable_storage_paths
+        ]
+
+    def create_storage_directories(self) -> list[Path]:
+        """Create each missing storage directory with the mode derived from the backup file mode.
+
+        Call this before any other operation, and report the returned paths as failed. Later
+        operations leave them out, so one unusable path does not block the others.
+
+        Returns:
+            list[Path]: The storage directories that could not be created.
+        """
+        unusable_storage_paths: list[Path] = []
+        for storage_path in self._storage_paths:
+            try:
+                if not storage_path.exists():
+                    _create_storage_directory(
+                        path=storage_path, mode=self.settings.storage_directory_mode
+                    )
+            except OSError as e:
+                logger.error(f"Cannot use local storage path '{storage_path}': {e}")
+                unusable_storage_paths.append(storage_path)
+        self._unusable_storage_paths.extend(unusable_storage_paths)
+        return unusable_storage_paths
 
     def index(self) -> list[StorageLocation]:
         """Scan each configured storage directory for matching backup files.
 
         Returns:
-            list[StorageLocation]: One storage location per configured storage path.
+            list[StorageLocation]: One storage location per usable storage path.
         """
-        validate_storage_paths(storage_paths=self._storage_paths, create_if_missing=True)
-
         # A set name containing "/" lives in a subdirectory, so filter on the name as the set
         # spells it, not the bare filename. Take the directory from the set name rather than the
         # found path, which the glob normalizes ("./app" matches as "app").
@@ -203,6 +285,7 @@ class LocalBackend(StorageBackend):
         locations: list[StorageLocation] = []
         for storage_path in self._storage_paths:
             logger.trace(f"Indexing: {storage_path}")
+            _require_listable(directory=storage_path / set_directory, storage_path=storage_path)
             # The glob only narrows the scan; `_backup_names` decides which files belong to the
             # set. A plain glob, not a filter that follows links, so every symlink at a backup
             # name, dangling or not, reaches the warning in `_is_regular_file`.
@@ -239,10 +322,10 @@ class LocalBackend(StorageBackend):
         return locations
 
     def write_locations(self) -> list[StorageLocation]:
-        """Return one destination per configured storage directory, without scanning them.
+        """Return one destination per usable storage directory, without scanning them.
 
         Returns:
-            list[StorageLocation]: One naming context per configured storage path.
+            list[StorageLocation]: One naming context per usable storage path.
         """
         return [
             self._build_storage_location(storage_path=storage_path, backups=[])
@@ -281,7 +364,9 @@ class LocalBackend(StorageBackend):
         )
         logger.debug(f"Copy tmp backup to local: {backup_path}")
         try:
-            copy_with_periodic_fsync(src=tmp_backup, dst=backup_path)
+            copy_with_periodic_fsync(
+                src=tmp_backup, dst=backup_path, mode=self.settings.backup_file_mode
+            )
         except OSError as e:
             msg = f"Local write failed for '{backup_path}': {e}"
             logger.error(msg)
@@ -337,7 +422,7 @@ class LocalBackend(StorageBackend):
             return False
         return True
 
-    def _write_sidecar(self, *, backup: Backup, content: str) -> None:  # ruff:ignore[no-self-use]
+    def _write_sidecar(self, *, backup: Backup, content: str) -> None:
         """Write the sidecar file next to a local archive; a failure warns and is tolerated.
 
         Args:
@@ -348,7 +433,11 @@ class LocalBackend(StorageBackend):
             return
         sidecar_path = backup.path.parent / sidecar_name(backup.path.name)
         try:
-            _publish_new_file(dst=sidecar_path, write=lambda f: f.write(content.encode()))
+            _publish_new_file(
+                dst=sidecar_path,
+                write=lambda f: f.write(content.encode()),
+                mode=self.settings.backup_file_mode,
+            )
         except OSError as e:
             # Best-effort: the archive is intact, just unverifiable later.
             logger.warning(f"Failed to write checksum sidecar '{sidecar_path}': {e}")
@@ -403,7 +492,9 @@ class LocalBackend(StorageBackend):
         if backup.path is None:
             return None
         try:
-            return backup.path.stat().st_size
+            # Open it: the size of an archive this user cannot read is still visible
+            with open_regular_file(backup.path) as f:
+                return os.fstat(f.fileno()).st_size
         except OSError as e:
             logger.warning(f"Could not read the size of '{backup.logging_name}': {e}")
             return None
@@ -435,6 +526,23 @@ class LocalBackend(StorageBackend):
             return None
 
 
+def _require_listable(*, directory: Path, storage_path: Path) -> None:
+    """Raise if a set's backups cannot be listed, which `Path.glob` reports as no matches.
+
+    Args:
+        directory (Path): The directory that holds a set's backups.
+        storage_path (Path): The storage directory that is or contains `directory`.
+    """
+    try:
+        with os.scandir(directory) as entries:
+            # A network filesystem can open a directory and then fail to read its entries
+            for _ in entries:
+                pass
+    except FileNotFoundError:
+        # A set name with a "/" can have no subdirectory yet, but the storage directory must exist
+        storage_path.stat()
+
+
 def _is_inside_storage(*, path: Path, storage_path: Path) -> bool:
     """Return True if `path` resolves to a file inside `storage_path`, warning otherwise.
 
@@ -448,11 +556,17 @@ def _is_inside_storage(*, path: Path, storage_path: Path) -> bool:
 
     Returns:
         bool: True if `path` lies inside `storage_path` once symlinks are resolved.
+
+    Raises:
+        OSError: If the location cannot be read.
     """
+    # Outside the try: a missing or stale storage directory is a failure, not a skipped file
+    storage_resolved = storage_path.resolve(strict=True)
     try:
         resolved = path.resolve(strict=True)
-        storage_resolved = storage_path.resolve(strict=True)
     except OSError as e:
+        if e.errno not in _NOT_A_BACKUP_ERRNOS:
+            raise
         logger.warning(f"Skipping '{escape_control_chars(path)}': cannot resolve its location: {e}")
         return False
     if resolved.is_relative_to(storage_resolved):
@@ -474,10 +588,15 @@ def _is_regular_file(path: Path) -> bool:
 
     Returns:
         bool: True if `path` is a regular file and not a link to one.
+
+    Raises:
+        OSError: If the file type cannot be read.
     """
     try:
         mode = path.lstat().st_mode
     except OSError as e:
+        if e.errno not in _NOT_A_BACKUP_ERRNOS:
+            raise
         logger.warning(f"Skipping '{escape_control_chars(path)}': cannot read its file type: {e}")
         return False
     if stat.S_ISREG(mode):

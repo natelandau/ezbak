@@ -44,7 +44,10 @@ rest of ezbak:
 - A restore raises `RestoreFailedError` instead of reporting that no backup
   matched.
 - A prune skips the unreadable location and logs an error, and it leaves the
-  archives there untouched. Locations that are still reachable prune normally.
+  archives there untouched. Locations that are still reachable prune normally. All
+  local storage paths count as one location here, so one unreadable path stops the
+  prune of every local path. If ezbak cannot create a missing path, the other local
+  paths prune normally.
 - `ezbak list` prints the backups it did find, then names the unreadable
   locations and exits non-zero, instead of reporting "No backups found". See the
   [CLI reference](../reference/cli.md#list).

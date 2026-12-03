@@ -8,6 +8,7 @@ import pytest
 from pydantic import ValidationError
 
 from ezbak.config import BackupConfig, coerce_path_list
+from ezbak.constants import BACKUP_FILE_MODES_TEXT
 from ezbak.env import EnvConfig
 
 # Builds (source_paths, sqlite_paths) for a config from a scratch directory
@@ -60,6 +61,8 @@ def test_backupconfig_does_not_read_env(monkeypatch):
         ),
         ({"EZBAK_HOOK_TIMEOUT": "30"}, "hook_timeout", 30),
         ({"EZBAK_AWS_S3_SSE": ""}, "aws_s3_sse", None),
+        ({"EZBAK_BACKUP_FILE_MODE": "0640"}, "backup_file_mode", 0o640),
+        ({"EZBAK_BACKUP_FILE_MODE": ""}, "backup_file_mode", 0o600),
     ],
     ids=[
         "name",
@@ -72,6 +75,8 @@ def test_backupconfig_does_not_read_env(monkeypatch):
         "pre-backup-hook",
         "hook-timeout",
         "blank-s3-sse",
+        "backup-file-mode",
+        "blank-backup-file-mode",
     ],
 )
 def test_envconfig_reads_env(monkeypatch, env, field, expected):
@@ -274,3 +279,31 @@ def test_skip_unchanged_requires_checksums():
         BackupConfig(
             name="test", storage_paths=["/tmp/x"], skip_unchanged=True, use_checksums=False
         )
+
+
+@pytest.mark.parametrize(
+    ("value", "file_mode", "directory_mode"),
+    [
+        ("0600", 0o600, 0o700),
+        ("0640", 0o640, 0o750),
+        ("640", 0o640, 0o750),
+        ("0o640", 0o640, 0o750),
+        (0o640, 0o640, 0o750),
+        ("0604", 0o604, 0o705),
+        ("0644", 0o644, 0o755),
+    ],
+)
+def test_backup_file_mode_sets_file_and_directory_modes(value, file_mode, directory_mode):
+    """Verify each accepted spelling gives the file mode and the matching directory mode."""
+    config = BackupConfig(name="test", storage_paths=["/tmp/x"], backup_file_mode=value)
+    assert config.backup_file_mode == file_mode
+    assert config.storage_directory_mode == directory_mode
+
+
+@pytest.mark.parametrize(
+    "value", ["0660", "0666", "0400", "0755", "416", "0_640", "+640", "rw", 640, True]
+)
+def test_invalid_backup_file_mode_rejected(value):
+    """Verify a mode that is not octal or grants more than read fails and lists the valid modes."""
+    with pytest.raises(ValidationError, match=BACKUP_FILE_MODES_TEXT):
+        BackupConfig(name="test", storage_paths=["/tmp/x"], backup_file_mode=value)

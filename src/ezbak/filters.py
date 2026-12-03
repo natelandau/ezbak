@@ -1,4 +1,4 @@
-"""File filtering and path validation helpers for the ezbak package."""
+"""File filtering and ownership helpers for the ezbak package."""
 
 import os
 import re
@@ -7,7 +7,6 @@ from pathlib import Path
 from loguru import logger
 
 from ezbak.constants import ALWAYS_EXCLUDE_FILENAMES
-from ezbak.exceptions import ConfigurationError
 
 
 def chown_files(directory: Path | str, uid: int, gid: int) -> None:
@@ -107,30 +106,3 @@ def passes_filters(
         return False
 
     return True
-
-
-def validate_storage_paths(
-    storage_paths: list[Path] | None, *, create_if_missing: bool = False
-) -> None:
-    """Validate that at least one storage path is configured and reachable.
-
-    Args:
-        storage_paths (list[Path] | None): The storage paths to validate.
-        create_if_missing (bool): Whether to create missing storage paths, readable only by
-            their owner.
-
-    Raises:
-        ConfigurationError: If no storage paths are provided or a storage path does not exist and create_if_missing is False.
-    """
-    if not storage_paths:
-        msg = "No storage paths provided"
-        raise ConfigurationError(msg)
-
-    for storage_path in storage_paths:
-        if not storage_path.exists():
-            if create_if_missing:
-                # Owner-only: the directory holds archives of files the source may keep private.
-                storage_path.mkdir(mode=0o700, parents=True, exist_ok=True)
-            else:
-                msg = f"Storage path does not exist: {storage_path}"
-                raise ConfigurationError(msg)

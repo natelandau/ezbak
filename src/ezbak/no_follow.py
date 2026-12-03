@@ -8,6 +8,7 @@ from typing import BinaryIO
 _CLOEXEC = getattr(os, "O_CLOEXEC", 0)
 # O_NONBLOCK so a name swapped for a FIFO cannot block the open forever.
 NO_FOLLOW_READ_FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | _CLOEXEC
+NO_FOLLOW_DIRECTORY_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | _CLOEXEC
 
 
 def open_regular_file(path: Path) -> BinaryIO:
