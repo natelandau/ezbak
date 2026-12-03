@@ -486,7 +486,9 @@ class LocalBackend(StorageBackend):
         if backup.path is None:
             return None
         try:
-            return backup.path.stat().st_size
+            # Open it: the size of an archive this user cannot read is still visible
+            with open_regular_file(backup.path) as f:
+                return os.fstat(f.fileno()).st_size
         except OSError as e:
             logger.warning(f"Could not read the size of '{backup.logging_name}': {e}")
             return None

@@ -1557,7 +1557,15 @@ def test_skip_unchanged_writes_when_content_changes(filesystem, change) -> None:
     assert len(app.list_backups()) == 2
 
 
-@pytest.mark.parametrize("damage", ["missing-archive", "missing-sidecar", "truncated-archive"])
+@pytest.mark.parametrize(
+    "damage",
+    [
+        "missing-archive",
+        "missing-sidecar",
+        "truncated-archive",
+        pytest.param("unreadable-archive", marks=skip_as_root),
+    ],
+)
 def test_skip_unchanged_decides_per_storage_location(filesystem, damage) -> None:
     """Verify a location without a matching newest backup is written while the other skips."""
     # Given: Two storage locations that both hold the first backup
@@ -1567,14 +1575,16 @@ def test_skip_unchanged_decides_per_storage_location(filesystem, damage) -> None
     )
     backup_at(app, hour=1)
 
-    # And: The second location lost its archive or its checksum file, or holds a
-    # truncated archive beside a checksum file that still matches the new archive
+    # And: The second location lost its archive or its checksum file, or holds a truncated
+    # or unreadable archive beside a checksum file that still matches the new archive
     archive = next(dest2.glob("*.tgz"))
     if damage == "missing-archive":
         for path in dest2.iterdir():
             path.unlink()
     elif damage == "missing-sidecar":
         next(dest2.glob("*.sha256")).unlink()
+    elif damage == "unreadable-archive":
+        archive.chmod(0o000)
     else:
         archive.write_bytes(archive.read_bytes()[:20])
 
