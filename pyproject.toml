@@ -31,7 +31,7 @@
     name = "ezbak"
     readme = "README.md"
     requires-python = ">=3.11"
-    version = "2.0.0"
+    version = "2.1.0"
 
     [project.urls]
         Changelog     = "https://github.com/natelandau/ezbak/blob/main/CHANGELOG.md"
