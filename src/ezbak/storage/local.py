@@ -1,5 +1,6 @@
 """Local-filesystem storage backend for backup operations."""
 
+import errno
 import glob
 import os
 import stat
@@ -28,6 +29,10 @@ from ezbak.storage.base import StorageBackend
 # O_EXCL refuses any existing name, a planted symlink included, and
 # O_NOFOLLOW guards the same case on filesystems with weak O_EXCL semantics.
 _CREATE_NEW_FILE_FLAGS = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+
+# A found file another process deleted, or a link loop, is not a backup. Any other error means
+# the directory cannot be read, which must never look like a directory without backups.
+_NOT_A_BACKUP_ERRNOS = frozenset({errno.ENOENT, errno.ESTALE, errno.ELOOP})
 
 
 def _publish_new_file(*, dst: Path, write: Callable[[BinaryIO], object], mode: int) -> None:
@@ -280,6 +285,7 @@ class LocalBackend(StorageBackend):
         locations: list[StorageLocation] = []
         for storage_path in self._storage_paths:
             logger.trace(f"Indexing: {storage_path}")
+            _require_listable(directory=storage_path / set_directory, storage_path=storage_path)
             # The glob only narrows the scan; `_backup_names` decides which files belong to the
             # set. A plain glob, not a filter that follows links, so every symlink at a backup
             # name, dangling or not, reaches the warning in `_is_regular_file`.
@@ -520,6 +526,23 @@ class LocalBackend(StorageBackend):
             return None
 
 
+def _require_listable(*, directory: Path, storage_path: Path) -> None:
+    """Raise if a set's backups cannot be listed, which `Path.glob` reports as no matches.
+
+    Args:
+        directory (Path): The directory that holds a set's backups.
+        storage_path (Path): The storage directory that is or contains `directory`.
+    """
+    try:
+        with os.scandir(directory) as entries:
+            # A network filesystem can open a directory and then fail to read its entries
+            for _ in entries:
+                pass
+    except FileNotFoundError:
+        # A set name with a "/" can have no subdirectory yet, but the storage directory must exist
+        storage_path.stat()
+
+
 def _is_inside_storage(*, path: Path, storage_path: Path) -> bool:
     """Return True if `path` resolves to a file inside `storage_path`, warning otherwise.
 
@@ -533,11 +556,17 @@ def _is_inside_storage(*, path: Path, storage_path: Path) -> bool:
 
     Returns:
         bool: True if `path` lies inside `storage_path` once symlinks are resolved.
+
+    Raises:
+        OSError: If the location cannot be read.
     """
+    # Outside the try: a missing or stale storage directory is a failure, not a skipped file
+    storage_resolved = storage_path.resolve(strict=True)
     try:
         resolved = path.resolve(strict=True)
-        storage_resolved = storage_path.resolve(strict=True)
     except OSError as e:
+        if e.errno not in _NOT_A_BACKUP_ERRNOS:
+            raise
         logger.warning(f"Skipping '{escape_control_chars(path)}': cannot resolve its location: {e}")
         return False
     if resolved.is_relative_to(storage_resolved):
@@ -559,10 +588,15 @@ def _is_regular_file(path: Path) -> bool:
 
     Returns:
         bool: True if `path` is a regular file and not a link to one.
+
+    Raises:
+        OSError: If the file type cannot be read.
     """
     try:
         mode = path.lstat().st_mode
     except OSError as e:
+        if e.errno not in _NOT_A_BACKUP_ERRNOS:
+            raise
         logger.warning(f"Skipping '{escape_control_chars(path)}': cannot read its file type: {e}")
         return False
     if stat.S_ISREG(mode):

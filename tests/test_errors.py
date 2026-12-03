@@ -2,6 +2,7 @@
 
 import gzip
 import io
+import os
 import tarfile
 from collections.abc import Callable
 from pathlib import Path
@@ -15,6 +16,7 @@ from pytest_mock import MockerFixture
 from ezbak import EZBak, ezbak
 from ezbak.backup import Backup
 from ezbak.constants import RestoreOutcome, StorageType
+from ezbak.core import LOCAL_STORAGE_LABEL
 from ezbak.exceptions import (
     BackendNotFoundError,
     BackupFailedError,
@@ -25,7 +27,7 @@ from ezbak.exceptions import (
 )
 from ezbak.storage import local as local_module
 from ezbak.storage.aws import AWSService
-from tests.helpers import access_denied
+from tests.helpers import access_denied, skip_as_root
 
 
 def _symlink_source(src_dir: Path) -> list[Path]:
@@ -244,18 +246,20 @@ def test_create_backup_succeeds_when_sidecar_write_fails(
     assert not [name for name in names if name.endswith(".sha256")]
 
 
-@pytest.mark.parametrize("has_usable_path", [False, True], ids=["only-path", "one-of-two-paths"])
-def test_create_backup_uncreatable_local_path_fails_loudly(filesystem, tmp_path, has_usable_path):
+@pytest.mark.parametrize("other_path", [None, "usable", "unreadable"])
+def test_create_backup_uncreatable_local_path_fails_loudly(filesystem, tmp_path, other_path):
     """Verify an uncreatable storage path fails the run, and the other path still gets the backup."""
     # Given a storage path that cannot be created because its parent is a file
     src_dir, dest1, _ = filesystem
     blocking_file = tmp_path / "file"
     blocking_file.touch()
-    usable_paths = [dest1] if has_usable_path else []
+    usable_paths = [dest1] if other_path == "usable" else []
+    # A file at a storage path exists, so it fails the listing instead of the creation
+    unreadable_paths = [blocking_file] if other_path == "unreadable" else []
     app = ezbak(
         name="test",
         source_paths=[src_dir],
-        storage_paths=[blocking_file / "backups", *usable_paths],
+        storage_paths=[blocking_file / "backups", *usable_paths, *unreadable_paths],
     )
 
     # When creating a backup, then the run fails instead of raising a raw OSError
@@ -263,7 +267,7 @@ def test_create_backup_uncreatable_local_path_fails_loudly(filesystem, tmp_path,
         app.create_backup()
 
     # Then the failure is reported once, and only the usable path holds a backup
-    assert exc.value.failed_storage_locations == ["local storage paths"]
+    assert exc.value.failed_storage_locations == [LOCAL_STORAGE_LABEL]
     assert [x.storage_path for x in exc.value.created_backups] == usable_paths
 
 
@@ -399,8 +403,56 @@ def test_local_index_failure_is_recorded(filesystem) -> None:
 
     # When creating a backup, then the failure is reported as a storage location, not a
     # raw OSError escaping the run
-    with pytest.raises(BackupFailedError, match="local storage paths"):
+    with pytest.raises(BackupFailedError, match=LOCAL_STORAGE_LABEL):
         app.create_backup()
+
+
+@skip_as_root
+@pytest.mark.parametrize("set_name", ["test", "sub/test"], ids=["flat", "subdirectory"])
+@pytest.mark.parametrize("directory_mode", [0o000, 0o444], ids=["no-access", "list-only"])
+def test_restore_refuses_unreadable_local_directory(
+    filesystem, restore_dir, set_name, directory_mode
+):
+    """Verify a storage directory ezbak cannot read is a failure, never an empty location."""
+    # Given a backup in a storage directory that this user can no longer read
+    src_dir, dest1, _ = filesystem
+    (dest1 / "sub").mkdir()
+    app = ezbak(
+        name=set_name, source_paths=[src_dir], storage_paths=[dest1], skip_if_no_backup=True
+    )
+    app.create_backup()
+    directory = (dest1 / set_name).parent
+    directory.chmod(directory_mode)
+
+    # When restoring, then it fails instead of reporting that no backup exists
+    try:
+        with pytest.raises(RestoreFailedError, match=LOCAL_STORAGE_LABEL):
+            app.restore_backup(restore_path=restore_dir)
+    finally:
+        directory.chmod(0o700)
+
+
+def test_restore_refuses_local_directory_that_fails_while_listed(filesystem, restore_dir, mocker):
+    """Verify a directory that opens but fails to return its entries is never an empty location."""
+    # Given a backup in a storage directory whose entries can no longer be read
+    src_dir, dest1, _ = filesystem
+    app = ezbak(name="test", source_paths=[src_dir], storage_paths=[dest1], skip_if_no_backup=True)
+    app.create_backup()
+    real_scandir = os.scandir
+
+    def scandir(path: Path | str | int = ".") -> object:
+        if str(path).rstrip("/") != str(dest1):
+            return real_scandir(path)
+        entries = mocker.MagicMock()
+        entries.__enter__.return_value.__iter__.side_effect = OSError("Input/output error")
+        entries.__exit__.return_value = False
+        return entries
+
+    mocker.patch("os.scandir", side_effect=scandir)
+
+    # When restoring, then it fails instead of reporting that no backup exists
+    with pytest.raises(RestoreFailedError, match=LOCAL_STORAGE_LABEL):
+        app.restore_backup(restore_path=restore_dir)
 
 
 @pytest.mark.parametrize(

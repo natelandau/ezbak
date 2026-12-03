@@ -129,6 +129,20 @@ def test_missing_storage_directory_is_created_on_first_use(filesystem, restore_d
     assert new_dest.stat().st_mode & 0o777 == 0o755
 
 
+@pytest.mark.parametrize("set_name", ["test", "sub/test"], ids=["flat", "subdirectory"])
+def test_index_fails_when_storage_directory_disappears(tmp_path, set_name):
+    """Verify a storage directory removed after its creation is a failure, not an empty location."""
+    # Given a storage directory that is removed after ezbak created it
+    storage_path = tmp_path / "backups"
+    backend = LocalBackend(BackupConfig(name=set_name, storage_paths=[storage_path]))
+    backend.create_storage_directories()
+    storage_path.rmdir()
+
+    # When indexing, then the missing directory is an error
+    with pytest.raises(FileNotFoundError):
+        backend.index()
+
+
 @pytest.fixture
 def set_umask() -> Iterator[Callable[[int], int]]:
     """Let a test set the umask, and restore the previous one afterward.

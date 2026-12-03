@@ -867,6 +867,10 @@ def _commit_restore(staging: Path, dest: Path, *, clean: bool) -> None:
     _merge_move(src=staging, dst=dest)
 
 
+# Names every local path at once in a failure report
+LOCAL_STORAGE_LABEL: str = "local storage paths"
+
+
 class EZBak:
     """Manage and control backup operations for specified sources and storage_paths."""
 
@@ -905,9 +909,10 @@ class EZBak:
         Re-runnable, and re-run on every index pass: a destination that was unusable at
         startup (a not-yet-ready network, an instance role whose credentials had not
         landed) would otherwise stay broken for the life of the process, which for the
-        container is the life of the job. A destination that failed here is dropped from
-        `self.backends` and recorded instead, so create_backup fails loudly for it and a
-        restore refuses to run.
+        container is the life of the job. A destination that failed here is recorded, so
+        create_backup fails loudly for it and a restore refuses to run. Its backend is
+        dropped from `self.backends`, except that the local backend stays while any of its
+        paths is usable.
 
         Raises:
             ConfigurationError: If S3 storage is configured but no backup name is set.
@@ -1016,15 +1021,15 @@ class EZBak:
         """
         if backend.storage_type is StorageType.AWS:
             return f"S3 bucket '{self.settings.aws_s3_bucket_name}'"
-        return "local storage paths"
+        return LOCAL_STORAGE_LABEL
 
     def _unreadable_locations(self) -> list[str]:
         """Every configured destination ezbak could not use or enumerate.
 
         A destination that fails during construction is dropped from `self.backends`, so
         it never reaches an index pass; unioning the two records is what keeps such a
-        destination visible to the guards instead of silently absent. Deduplicated as
-        cheap insurance, since a backend that failed construction cannot also fail
+        destination visible to the guards instead of silently absent. Deduplicated because
+        all local paths share one name: one path can fail creation while another fails
         indexing.
 
         Returns:
@@ -1557,9 +1562,7 @@ class EZBak:
             # A storage location that was requested but unusable (bad creds) or that failed
             # mid-write must fail the run loudly. Raise only after writing to healthy
             # storage locations so their backups are preserved.
-            failed_storage_locations = (
-                self._failed_storage_locations + self._index_failures + write_failures
-            )
+            failed_storage_locations = self._unreadable_locations() + write_failures
             if failed_storage_locations:
                 # Attach the backups that did land so a library caller can observe the
                 # copies that succeeded even though the run as a whole failed.
