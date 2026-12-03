@@ -12,6 +12,7 @@ from nclutils.utils import new_uid
 
 from ezbak.backup import Backup, StorageLocation
 from ezbak.checksums import MAX_SIDECAR_BYTES, SidecarTooLargeError, decode_sidecar, sidecar_name
+from ezbak.config import BackupConfig
 from ezbak.constants import (
     BACKUP_EXTENSION,
     COPY_CHUNK_SIZE,
@@ -187,7 +188,7 @@ def _create_storage_directory(*, path: Path, mode: int) -> None:
         raise
 
     # Use one descriptor for the check and the change, so a swapped-in link is never followed
-    fd = os.open(path, NO_FOLLOW_DIRECTORY_FLAGS)
+    fd = os.open(path=path, flags=NO_FOLLOW_DIRECTORY_FLAGS)
     try:
         created_mode = stat.S_IMODE(os.fstat(fd).st_mode)
         # A mode change can drop the setgid bit, so make one only when the umask cleared bits
@@ -201,7 +202,7 @@ def _create_storage_directory(*, path: Path, mode: int) -> None:
             )
             return
         inherited_setgid = created_mode & stat.S_ISGID
-        os.fchmod(fd, mode | inherited_setgid)
+        os.fchmod(fd=fd, mode=mode | inherited_setgid)
         # Linux drops the bit without an error when the user is outside the directory's group
         if inherited_setgid and not os.fstat(fd).st_mode & stat.S_ISGID:
             logger.warning(
@@ -217,12 +218,21 @@ class LocalBackend(StorageBackend):
 
     storage_type = StorageType.LOCAL
 
+    def __init__(self, settings: BackupConfig) -> None:
+        """Treat every configured storage directory as usable until creating one fails.
+
+        Args:
+            settings (BackupConfig): The validated backup configuration.
+        """
+        super().__init__(settings)
+        self._unusable_storage_paths: list[Path] = []
+
     @property
     def _storage_paths(self) -> list[Path]:
-        """Configured storage directories, which every local operation needs.
+        """Configured storage directories, without those that could not be created.
 
         Returns:
-            list[Path]: The configured storage directories.
+            list[Path]: The storage directories to index and write.
 
         Raises:
             ConfigurationError: If no storage paths are configured.
@@ -230,27 +240,38 @@ class LocalBackend(StorageBackend):
         if not self.settings.storage_paths:
             msg = "Local storage needs at least one storage path, got none"
             raise ConfigurationError(msg)
-        return self.settings.storage_paths
+        return [
+            path for path in self.settings.storage_paths if path not in self._unusable_storage_paths
+        ]
 
-    def create_storage_directories(self) -> None:
+    def create_storage_directories(self) -> list[Path]:
         """Create each missing storage directory with the mode derived from the backup file mode.
 
-        Call this before relying on the directories, so an unusable path fails early.
+        Call this before any other operation, and report the returned paths as failed. Later
+        operations leave them out, so one unusable path does not block the others.
+
+        Returns:
+            list[Path]: The storage directories that could not be created.
         """
+        unusable_storage_paths: list[Path] = []
         for storage_path in self._storage_paths:
-            if not storage_path.exists():
-                _create_storage_directory(
-                    path=storage_path, mode=self.settings.storage_directory_mode
-                )
+            try:
+                if not storage_path.exists():
+                    _create_storage_directory(
+                        path=storage_path, mode=self.settings.storage_directory_mode
+                    )
+            except OSError as e:
+                logger.error(f"Cannot use local storage path '{storage_path}': {e}")
+                unusable_storage_paths.append(storage_path)
+        self._unusable_storage_paths.extend(unusable_storage_paths)
+        return unusable_storage_paths
 
     def index(self) -> list[StorageLocation]:
         """Scan each configured storage directory for matching backup files.
 
         Returns:
-            list[StorageLocation]: One storage location per configured storage path.
+            list[StorageLocation]: One storage location per usable storage path.
         """
-        self.create_storage_directories()
-
         # A set name containing "/" lives in a subdirectory, so filter on the name as the set
         # spells it, not the bare filename. Take the directory from the set name rather than the
         # found path, which the glob normalizes ("./app" matches as "app").
@@ -295,10 +316,10 @@ class LocalBackend(StorageBackend):
         return locations
 
     def write_locations(self) -> list[StorageLocation]:
-        """Return one destination per configured storage directory, without scanning them.
+        """Return one destination per usable storage directory, without scanning them.
 
         Returns:
-            list[StorageLocation]: One naming context per configured storage path.
+            list[StorageLocation]: One naming context per usable storage path.
         """
         return [
             self._build_storage_location(storage_path=storage_path, backups=[])

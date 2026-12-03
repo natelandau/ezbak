@@ -244,22 +244,27 @@ def test_create_backup_succeeds_when_sidecar_write_fails(
     assert not [name for name in names if name.endswith(".sha256")]
 
 
-def test_create_backup_uncreatable_local_path_fails_loudly(filesystem, mocker):
-    """Verify an uncreatable local storage path fails cleanly instead of a raw OSError crash."""
-    # Given a local destination whose directory cannot be created (e.g. a read-only mount)
+@pytest.mark.parametrize("has_usable_path", [False, True], ids=["only-path", "one-of-two-paths"])
+def test_create_backup_uncreatable_local_path_fails_loudly(filesystem, tmp_path, has_usable_path):
+    """Verify an uncreatable storage path fails the run, and the other path still gets the backup."""
+    # Given a storage path that cannot be created because its parent is a file
     src_dir, dest1, _ = filesystem
-    mocker.patch(
-        "ezbak.core.LocalBackend.create_storage_directories",
-        side_effect=OSError("Read-only file system"),
+    blocking_file = tmp_path / "file"
+    blocking_file.touch()
+    usable_paths = [dest1] if has_usable_path else []
+    app = ezbak(
+        name="test",
+        source_paths=[src_dir],
+        storage_paths=[blocking_file / "backups", *usable_paths],
     )
 
-    # When constructing EZBak, then it does not crash and registers no local backend
-    app = ezbak(name="test", source_paths=[src_dir], storage_paths=[dest1])
-    assert app.backends == []
-
-    # When creating a backup, then it fails loudly instead of raising a raw OSError
-    with pytest.raises(BackupFailedError):
+    # When creating a backup, then the run fails instead of raising a raw OSError
+    with pytest.raises(BackupFailedError) as exc:
         app.create_backup()
+
+    # Then the failure is reported once, and only the usable path holds a backup
+    assert exc.value.failed_storage_locations == ["local storage paths"]
+    assert [x.storage_path for x in exc.value.created_backups] == usable_paths
 
 
 def test_restore_backup_raises_after_clean_when_archive_corrupt(filesystem, restore_dir):
@@ -382,16 +387,15 @@ def test_create_backup_keeps_local_copy_when_s3_listing_fails(
     }
 
 
-def test_local_index_failure_is_recorded(filesystem, mocker) -> None:
-    """Verify an unreadable local destination is recorded instead of raising an OSError."""
+def test_local_index_failure_is_recorded(filesystem) -> None:
+    """Verify a local path that becomes unusable is recorded instead of raising an OSError."""
     # Given: a local-only app whose storage path becomes unusable after construction
     src_dir, dest1, _ = filesystem
-    app = ezbak(name="test", source_paths=[src_dir], storage_paths=[dest1])
-    mocker.patch(
-        "ezbak.storage.local.LocalBackend.create_storage_directories",
-        side_effect=OSError("permission denied"),
-    )
-    app.rebuild_storage_locations = True
+    storage_path = dest1 / "parent" / "backups"
+    app = ezbak(name="test", source_paths=[src_dir], storage_paths=[storage_path])
+    storage_path.rmdir()
+    storage_path.parent.rmdir()
+    storage_path.parent.touch()
 
     # When creating a backup, then the failure is reported as a storage location, not a
     # raw OSError escaping the run

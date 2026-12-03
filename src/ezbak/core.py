@@ -917,16 +917,13 @@ class EZBak:
 
         if self.settings.storage_paths:
             local_backend = LocalBackend(self.settings)
-            try:
-                # Create/validate the local directories up front so an unusable path
-                # (read-only mount, permission denied) is recorded as a failed
-                # storage location and create_backup fails loudly, instead of a raw OSError
-                # escaping later from the write loop's lazy index() call.
-                local_backend.create_storage_directories()
-            except OSError as e:
-                logger.error(f"Cannot use local storage path(s): {e}")
-                self._failed_storage_locations.append("local storage paths")
-            else:
+            # Create the local directories up front so an unusable path (read-only mount,
+            # permission denied) is recorded as a failed storage location and create_backup
+            # fails loudly, while the other paths still receive the backup.
+            unusable_storage_paths = local_backend.create_storage_directories()
+            if unusable_storage_paths:
+                self._failed_storage_locations.append(self._backend_label(local_backend))
+            if len(unusable_storage_paths) < len(self.settings.storage_paths):
                 self.backends.append(local_backend)
 
         if self.settings.aws_s3_bucket_name:
