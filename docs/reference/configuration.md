@@ -100,6 +100,7 @@ encryption](../guides/s3.md#require-server-side-encryption).
 | `exclude_regex` | `EZBAK_EXCLUDE_REGEX` | `create -e`, `--exclude-regex` | `None` |
 | `use_checksums` | `EZBAK_USE_CHECKSUMS` | `create`/`restore` `--use-checksums/--no-use-checksums` | `True` |
 | `skip_unchanged` | `EZBAK_SKIP_UNCHANGED` | `create --skip-unchanged/--no-skip-unchanged` | `False` |
+| `backup_file_mode` | `EZBAK_BACKUP_FILE_MODE` | `create --backup-file-mode` | `0600` |
 
 `compression_level` is the gzip level, from 1 to 9. `strip_source_paths` flattens
 a directory source, so `/source/foo.txt` archives as `foo.txt` instead of
@@ -140,6 +141,12 @@ Archives from earlier ezbak releases never match, so the first run after an
 upgrade writes one backup. With this option, time-based keep rules see only the
 runs that wrote a backup. See
 [Retention policies](../concepts/retention.md#skipped-runs-and-time-based-rules).
+
+`backup_file_mode` sets the octal mode of each new backup and checksum file in
+local storage: `0600`, `0640`, `0604`, or `0644`. It has no effect on S3. In a YAML
+file, put the value in quotes, because YAML can read `0640` as the decimal number
+416. See [File permissions in local
+storage](../concepts/storage-locations.md#file-permissions-in-local-storage).
 
 !!! warning "delete_source_after_backup deletes your source data"
 

@@ -22,6 +22,12 @@ RESTORE_DATE_REGEX = re.compile(
     rf"^\d{{4}}(\d{{2}}(\d{{2}}(T\d{{2}}(\d{{2}}(\d{{2}})?)?)?)?)?{UTC_SUFFIX}?\Z"
 )
 DEFAULT_COMPRESSION_LEVEL = 6
+# Archives hold copies of files the source may have kept private, such as secrets and
+# databases, so by default only the user that wrote them may read them.
+DEFAULT_BACKUP_FILE_MODE: int = 0o600
+# The owner always reads and writes; the group and others can only be given read
+BACKUP_FILE_MODES: tuple[int, ...] = (DEFAULT_BACKUP_FILE_MODE, 0o640, 0o604, 0o644)
+BACKUP_FILE_MODES_TEXT: str = ", ".join(f"{mode:04o}" for mode in BACKUP_FILE_MODES)
 # Chunk and flush sizes for file writes that must bound dirty page cache: NFS has no
 # per-cgroup writeback accounting, so a memory-limited container writing a large file
 # to NFS accumulates unreclaimable dirty pages until the kernel OOM-kills it unless

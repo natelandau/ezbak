@@ -392,6 +392,11 @@ def test_s3_only_cli_parses_without_storage(monkeypatch, tmp_path):
             id="create-skip-unchanged",
         ),
         pytest.param(
+            ["create", "--source", "{data}", "--backup-file-mode", "0640"],
+            {"backup_file_mode": 0o640},
+            id="create-backup-file-mode",
+        ),
+        pytest.param(
             ["restore", "--restore-path", "{data}", "--no-use-checksums"],
             {"use_checksums": False},
             id="restore-no-use-checksums",

@@ -19,23 +19,18 @@ from ezbak.constants import (
     StorageType,
 )
 from ezbak.exceptions import ConfigurationError, StorageDeleteError, StorageWriteError
-from ezbak.filters import validate_storage_paths
 from ezbak.logging import escape_control_chars
 from ezbak.naming import backup_name_prefix
-from ezbak.no_follow import open_regular_file
+from ezbak.no_follow import NO_FOLLOW_DIRECTORY_FLAGS, open_regular_file
 from ezbak.storage.base import StorageBackend
 
 # O_EXCL refuses any existing name, a planted symlink included, and
 # O_NOFOLLOW guards the same case on filesystems with weak O_EXCL semantics.
 _CREATE_NEW_FILE_FLAGS = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
 
-# Archives hold copies of files the source may have kept private, such as secrets and
-# databases, so only the user that wrote them may read them, whatever the umask.
-_PUBLISHED_FILE_MODE = 0o600
 
-
-def _publish_new_file(*, dst: Path, write: Callable[[BinaryIO], object]) -> None:
-    """Write a fresh owner-only regular file and atomically publish it as `dst`, never following a link.
+def _publish_new_file(*, dst: Path, write: Callable[[BinaryIO], object], mode: int) -> None:
+    """Write a fresh regular file and atomically publish it as `dst`, never following a link.
 
     Use this for every write into a storage directory, which other principals can write to.
     A failed or killed write never leaves a truncated file under the final name.
@@ -43,6 +38,7 @@ def _publish_new_file(*, dst: Path, write: Callable[[BinaryIO], object]) -> None
     Args:
         dst (Path): The final path to publish.
         write (Callable[[BinaryIO], object]): Writes the content into the open staging file.
+        mode (int): Permission bits of the published file, whatever the umask.
 
     Raises:
         OSError: If the write or rename fails, or if `dst` is not the staged file after the
@@ -53,7 +49,7 @@ def _publish_new_file(*, dst: Path, write: Callable[[BinaryIO], object]) -> None
     # other's staging file; the leading dot keeps it out of the `{name}-*.tgz` index glob.
     tmp_dst = dst.with_name(f".{dst.name}.{new_uid(bits=64)}.partial")
     try:
-        written = _write_staging_file(path=tmp_dst, write=write)
+        written = _write_staging_file(path=tmp_dst, write=write, mode=mode)
         tmp_dst.replace(dst)
         _require_published_file(dst=dst, written=written)
     except OSError:
@@ -61,20 +57,23 @@ def _publish_new_file(*, dst: Path, write: Callable[[BinaryIO], object]) -> None
         raise
 
 
-def _write_staging_file(*, path: Path, write: Callable[[BinaryIO], object]) -> os.stat_result:
-    """Create `path` exclusively as an owner-only file and fill it.
+def _write_staging_file(
+    *, path: Path, write: Callable[[BinaryIO], object], mode: int
+) -> os.stat_result:
+    """Create `path` exclusively with exactly `mode` and fill it.
 
     Args:
         path (Path): The staging path, which must not exist.
         write (Callable[[BinaryIO], object]): Writes the content into the open file.
+        mode (int): Permission bits to set, whatever the umask.
 
     Returns:
         os.stat_result: The fstat of the written file, to check the published name against.
     """
-    fd = os.open(path=path, flags=_CREATE_NEW_FILE_FLAGS, mode=_PUBLISHED_FILE_MODE)
+    fd = os.open(path=path, flags=_CREATE_NEW_FILE_FLAGS, mode=0o600)
     with os.fdopen(fd=fd, mode="wb") as f:
         # The umask can only clear bits from the create mode, so set the mode exactly.
-        os.fchmod(fd=f.fileno(), mode=_PUBLISHED_FILE_MODE)
+        os.fchmod(fd=f.fileno(), mode=mode)
         write(f)
         return os.fstat(f.fileno())
 
@@ -113,6 +112,7 @@ def copy_with_periodic_fsync(
     *,
     src: Path,
     dst: Path,
+    mode: int,
     fsync_interval: int = COPY_FSYNC_INTERVAL,
     chunk_size: int = COPY_CHUNK_SIZE,
 ) -> None:
@@ -132,6 +132,7 @@ def copy_with_periodic_fsync(
     Args:
         src (Path): Source file to copy.
         dst (Path): Destination path for the copy.
+        mode (int): Permission bits of the copy, whatever the umask.
         fsync_interval (int): Bytes written between forced flushes.
         chunk_size (int): Bytes read per iteration.
     """
@@ -141,6 +142,7 @@ def copy_with_periodic_fsync(
             write=lambda fdst: _write_chunks_with_fsync(
                 src=fsrc, dst=fdst, fsync_interval=fsync_interval, chunk_size=chunk_size
             ),
+            mode=mode,
         )
 
 
@@ -167,6 +169,49 @@ def _write_chunks_with_fsync(
     os.fsync(dst.fileno())
 
 
+def _create_storage_directory(*, path: Path, mode: int) -> None:
+    """Create a storage directory with `mode`, leaving one another task created alone.
+
+    Args:
+        path (Path): The directory to create, with any missing parents.
+        mode (int): Permission bits to set, whatever the umask.
+
+    Raises:
+        FileExistsError: If something other than a directory is at `path`.
+    """
+    try:
+        path.mkdir(mode=mode, parents=True)
+    except FileExistsError:
+        if path.is_dir():
+            return
+        raise
+
+    # Use one descriptor for the check and the change, so a swapped-in link is never followed
+    fd = os.open(path, NO_FOLLOW_DIRECTORY_FLAGS)
+    try:
+        created_mode = stat.S_IMODE(os.fstat(fd).st_mode)
+        # A mode change can drop the setgid bit, so make one only when the umask cleared bits
+        if created_mode & 0o777 == mode:
+            return
+        # The path can name another directory by now; widening one that holds files exposes them
+        if os.listdir(fd):  # ruff:ignore[os-listdir]
+            logger.warning(
+                f"Storage directory '{path}' is not empty right after its creation, so its mode "
+                f"stays {created_mode:04o} (expected {mode:04o})"
+            )
+            return
+        inherited_setgid = created_mode & stat.S_ISGID
+        os.fchmod(fd, mode | inherited_setgid)
+        # Linux drops the bit without an error when the user is outside the directory's group
+        if inherited_setgid and not os.fstat(fd).st_mode & stat.S_ISGID:
+            logger.warning(
+                f"Storage directory '{path}' lost the setgid bit of its parent, so backups in it "
+                "do not inherit its group"
+            )
+    finally:
+        os.close(fd)
+
+
 class LocalBackend(StorageBackend):
     """Back up to and manage archives on local filesystem directories."""
 
@@ -187,13 +232,24 @@ class LocalBackend(StorageBackend):
             raise ConfigurationError(msg)
         return self.settings.storage_paths
 
+    def create_storage_directories(self) -> None:
+        """Create each missing storage directory with the mode derived from the backup file mode.
+
+        Call this before relying on the directories, so an unusable path fails early.
+        """
+        for storage_path in self._storage_paths:
+            if not storage_path.exists():
+                _create_storage_directory(
+                    path=storage_path, mode=self.settings.storage_directory_mode
+                )
+
     def index(self) -> list[StorageLocation]:
         """Scan each configured storage directory for matching backup files.
 
         Returns:
             list[StorageLocation]: One storage location per configured storage path.
         """
-        validate_storage_paths(storage_paths=self._storage_paths, create_if_missing=True)
+        self.create_storage_directories()
 
         # A set name containing "/" lives in a subdirectory, so filter on the name as the set
         # spells it, not the bare filename. Take the directory from the set name rather than the
@@ -281,7 +337,9 @@ class LocalBackend(StorageBackend):
         )
         logger.debug(f"Copy tmp backup to local: {backup_path}")
         try:
-            copy_with_periodic_fsync(src=tmp_backup, dst=backup_path)
+            copy_with_periodic_fsync(
+                src=tmp_backup, dst=backup_path, mode=self.settings.backup_file_mode
+            )
         except OSError as e:
             msg = f"Local write failed for '{backup_path}': {e}"
             logger.error(msg)
@@ -337,7 +395,7 @@ class LocalBackend(StorageBackend):
             return False
         return True
 
-    def _write_sidecar(self, *, backup: Backup, content: str) -> None:  # ruff:ignore[no-self-use]
+    def _write_sidecar(self, *, backup: Backup, content: str) -> None:
         """Write the sidecar file next to a local archive; a failure warns and is tolerated.
 
         Args:
@@ -348,7 +406,11 @@ class LocalBackend(StorageBackend):
             return
         sidecar_path = backup.path.parent / sidecar_name(backup.path.name)
         try:
-            _publish_new_file(dst=sidecar_path, write=lambda f: f.write(content.encode()))
+            _publish_new_file(
+                dst=sidecar_path,
+                write=lambda f: f.write(content.encode()),
+                mode=self.settings.backup_file_mode,
+            )
         except OSError as e:
             # Best-effort: the archive is intact, just unverifiable later.
             logger.warning(f"Failed to write checksum sidecar '{sidecar_path}': {e}")

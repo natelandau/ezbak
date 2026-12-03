@@ -54,6 +54,7 @@ Create a backup archive of one or more sources.
 | `--compression-level` | `-c` | gzip level, 1 to 9. | `6` |
 | `--use-checksums` / `--no-use-checksums` | | Write a `.sha256` checksum file for each backup, and verify it on restore. | `True` |
 | `--skip-unchanged` / `--no-skip-unchanged` | | Write no backup to a storage location whose newest backup has the same content. Requires checksums. | `False` |
+| `--backup-file-mode` | | Octal mode of new local backups: `0600`, `0640`, `0604`, or `0644`. See [File permissions in local storage](../concepts/storage-locations.md#file-permissions-in-local-storage). | `0600` |
 
 ```bash
 ezbak --name my-documents --storage ~/Backups create --source ~/Documents

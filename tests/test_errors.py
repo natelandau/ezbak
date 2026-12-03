@@ -197,11 +197,11 @@ def _local_app_failing_sidecar_write(
     original_publish = local_module._publish_new_file
 
     # Fail only the sidecar, so the archive reaching disk proves the failure is contained
-    def _publish(*, dst: Path, write: Callable[[BinaryIO], object]) -> None:
+    def _publish(*, dst: Path, write: Callable[[BinaryIO], object], mode: int) -> None:
         if dst.name.endswith(".sha256"):
             msg = f"Read-only file system: {dst}"
             raise OSError(msg)
-        original_publish(dst=dst, write=write)
+        original_publish(dst=dst, write=write, mode=mode)
 
     mocker.patch.object(local_module, "_publish_new_file", side_effect=_publish)
     app = make_s3_app(aws_s3_bucket_name=None, storage_paths=[dest])
@@ -249,7 +249,7 @@ def test_create_backup_uncreatable_local_path_fails_loudly(filesystem, mocker):
     # Given a local destination whose directory cannot be created (e.g. a read-only mount)
     src_dir, dest1, _ = filesystem
     mocker.patch(
-        "ezbak.core.validate_storage_paths",
+        "ezbak.core.LocalBackend.create_storage_directories",
         side_effect=OSError("Read-only file system"),
     )
 
@@ -388,7 +388,7 @@ def test_local_index_failure_is_recorded(filesystem, mocker) -> None:
     src_dir, dest1, _ = filesystem
     app = ezbak(name="test", source_paths=[src_dir], storage_paths=[dest1])
     mocker.patch(
-        "ezbak.storage.local.validate_storage_paths",
+        "ezbak.storage.local.LocalBackend.create_storage_directories",
         side_effect=OSError("permission denied"),
     )
     app.rebuild_storage_locations = True

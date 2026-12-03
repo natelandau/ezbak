@@ -23,7 +23,7 @@ from loguru import logger
 
 from ezbak.exceptions import ConfigurationError
 from ezbak.logging import escape_control_chars
-from ezbak.no_follow import NO_FOLLOW_READ_FLAGS
+from ezbak.no_follow import NO_FOLLOW_DIRECTORY_FLAGS, NO_FOLLOW_READ_FLAGS
 
 if TYPE_CHECKING:
     import tarfile
@@ -32,7 +32,6 @@ if TYPE_CHECKING:
     ArchiveNameFilter = Callable[[str], bool]
 
 _CLOEXEC = getattr(os, "O_CLOEXEC", 0)
-_DIR_OPEN_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | _CLOEXEC
 # The directories above a source are opened for search only, so reaching a source needs
 # only execute permission on its parents, as a path lookup does. Linux spells this O_PATH
 # and macOS O_SEARCH.
@@ -102,7 +101,7 @@ def _component_open_flags(
     if stat.S_ISLNK(st.st_mode):
         raise _symlink_error(source, component)
     if stat.S_ISDIR(st.st_mode):
-        return _DIR_OPEN_FLAGS if is_last else _TRAVERSE_OPEN_FLAGS
+        return NO_FOLLOW_DIRECTORY_FLAGS if is_last else _TRAVERSE_OPEN_FLAGS
     if is_last and stat.S_ISREG(st.st_mode):
         return NO_FOLLOW_READ_FLAGS
     if is_last:
@@ -160,7 +159,7 @@ def open_source(path: Path) -> Generator[SourceHandle]:
     names = path.parts[1:]
     with ExitStack() as descriptors:
         # The root is its own parent, so a source of "/" still has a parent descriptor.
-        root_flags = _TRAVERSE_OPEN_FLAGS if names else _DIR_OPEN_FLAGS
+        root_flags = _TRAVERSE_OPEN_FLAGS if names else NO_FOLLOW_DIRECTORY_FLAGS
         parent_fd = current_fd = os.open(path.anchor, root_flags)
         descriptors.callback(os.close, current_fd)
         component = Path(path.anchor)
@@ -303,7 +302,7 @@ def _open_entry(
         logger.warning(f"{SKIPPED_SPECIAL_FILE_WARNING}: {escape_control_chars(path)}")
         return None
     if entry.is_dir(follow_symlinks=False):
-        return os.open(entry.name, _DIR_OPEN_FLAGS, dir_fd=dir_fd)
+        return os.open(entry.name, NO_FOLLOW_DIRECTORY_FLAGS, dir_fd=dir_fd)
     if not keep_file(arcname):
         return None
     return os.open(entry.name, NO_FOLLOW_READ_FLAGS, dir_fd=dir_fd)

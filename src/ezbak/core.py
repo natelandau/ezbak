@@ -48,7 +48,6 @@ from ezbak.filters import (
     chown_files,
     compile_filter_patterns,
     passes_filters,
-    validate_storage_paths,
 )
 from ezbak.logging import escape_control_chars, instantiate_logger, log_validation_errors
 from ezbak.naming import backup_name_prefix, new_staging_filename, resolve_timestamp
@@ -917,17 +916,18 @@ class EZBak:
         self.backends: list[StorageBackend] = []
 
         if self.settings.storage_paths:
+            local_backend = LocalBackend(self.settings)
             try:
                 # Create/validate the local directories up front so an unusable path
                 # (read-only mount, permission denied) is recorded as a failed
                 # storage location and create_backup fails loudly, instead of a raw OSError
                 # escaping later from the write loop's lazy index() call.
-                validate_storage_paths(self.settings.storage_paths, create_if_missing=True)
+                local_backend.create_storage_directories()
             except OSError as e:
                 logger.error(f"Cannot use local storage path(s): {e}")
                 self._failed_storage_locations.append("local storage paths")
             else:
-                self.backends.append(LocalBackend(self.settings))
+                self.backends.append(local_backend)
 
         if self.settings.aws_s3_bucket_name:
             # Only build the client when there is none: AWSService verifies the bucket

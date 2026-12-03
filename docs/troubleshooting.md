@@ -30,6 +30,17 @@ because of a bad credential, an unreachable bucket, or a permission error.
 location is not an empty
 one](concepts/failure-behavior.md#an-unreadable-storage-location-is-not-an-empty-one).
 
+## A container cannot read a local backup
+
+By default, only the user that wrote a local backup can read it. A restore or another
+container that runs as a different user gets `Permission denied`.
+
+- Set `EZBAK_BACKUP_FILE_MODE` to `0640` or `0644` on every ezbak container.
+- Backups that exist keep their mode. Change them once with `chmod`.
+
+See [File permissions in local
+storage](concepts/storage-locations.md#file-permissions-in-local-storage).
+
 ## A restore fails because the backup does not fit
 
 The error `Backup does not fit in '<restore path>'` means that the files in the
