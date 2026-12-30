@@ -41,7 +41,10 @@ def test_create_uploads_archive_and_s3_sidecar(
     }
     body = (
         boto3.client("s3", region_name="us-east-1")
-        .get_object(Bucket=s3_bucket, Key="test-20250609T000000Z.tgz.sha256")["Body"]
+        .get_object(
+            Bucket=s3_bucket,
+            Key="test-20250609T000000Z.tgz.sha256",  # betterleaks:allow
+        )["Body"]
         .read()
         .decode()
     )
