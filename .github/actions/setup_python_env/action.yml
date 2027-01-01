@@ -16,7 +16,7 @@ runs:
       uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       with:
         # Keep in step with the uv image in the Dockerfile
-        version: "0.13.9"
+        version: "0.14.0"
         enable-cache: true
         python-version: ${{ inputs.python-version }}
 
