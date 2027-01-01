@@ -5,7 +5,7 @@
 # ============================================================
 # Both stages must use the same Python minor version: the runtime stage runs the builder's
 # virtualenv against its own interpreter.
-FROM ghcr.io/astral-sh/uv:0.14.0-python3.14-trixie-slim@sha256:e77ac878fd4efce2e1def4c187ce5c96b81ad57ef7a744adb29e668650479e02 AS builder
+FROM ghcr.io/astral-sh/uv:0.14.0-python3.15-trixie-slim@sha256:864fec3566dc96fed76c6cc5aeb3b7d4f508f857b9ab976f418afcc502baafcf AS builder
 
 # UV_PYTHON_DOWNLOADS=never keeps uv on the image's interpreter, the one the runtime
 # stage provides, instead of downloading the version .python-version names
